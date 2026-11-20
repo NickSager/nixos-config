@@ -139,15 +139,18 @@ in
     /bin/launchctl setenv HERMES_MANAGED_DIR ${managedDir}
   '';
 
-  # Every Hermes profile shares the default profile's skills directory, so a skill
-  # added or patched in any profile is seen by all of them. `hermes profile create`
-  # writes a real copy; the next activation folds any skill only that copy has back
-  # into the shared root and replaces the copy with the link.
-  home.activation.hermesProfileSkills = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    root="$HOME/.hermes/skills"
-    if [ -d "$root" ]; then
+  # Every Hermes profile shares the default profile's skills and MCP logins
+  # (mcp-tokens, e.g. Atlassian OAuth), so a skill or login added in any profile is
+  # seen by all of them. `hermes profile create` writes a real skills copy; the next
+  # activation folds anything only that copy has back into the shared root and
+  # replaces the copy with the link. Run before a gateway uses a new profile: a
+  # running gateway keeps a failed MCP login until it restarts.
+  home.activation.hermesProfileShared = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    for name in skills mcp-tokens; do
+      root="$HOME/.hermes/$name"
+      [ -d "$root" ] || continue
       for profile in "$HOME"/.hermes/profiles/*/; do
-        dir="''${profile%/}/skills"
+        dir="''${profile%/}/$name"
         [ -L "$dir" ] && continue
         if [ -d "$dir" ]; then
           cp -Rn "$dir"/. "$root"/ 2>/dev/null || true
@@ -155,6 +158,6 @@ in
         fi
         ln -sfn "$root" "$dir"
       done
-    fi
+    done
   '';
 }
