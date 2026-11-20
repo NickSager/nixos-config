@@ -51,5 +51,20 @@ in
       (name: value: "export ${name}=${lib.escapeShellArg value}")
       runtimeTrustEnvironment)}
     ${lib.concatMapStringsSep "\n" bootstrap installers}
+
+    # Hermes's web search backend is the optional `ddgs` extra, which the
+    # installer leaves out; without it search falls back to Exa, which QXO DNS
+    # sometimes blocks. Reinstall it after `hermes update` rebuilds the venv,
+    # at the version Hermes pins in pyproject.toml.
+    hermesDir="$HOME/.hermes/hermes-agent"
+    if [ -x "$hermesDir/venv/bin/python" ] && ! "$hermesDir/venv/bin/python" -c 'import ddgs' 2>/dev/null; then
+      ddgsPin=$(grep -o '"ddgs==[^"]*"' "$hermesDir/pyproject.toml" | tr -d '"')
+      echo "Installing $ddgsPin into the Hermes venv..."
+      if command -v uv >/dev/null; then
+        uv pip install --python "$hermesDir/venv/bin/python" "$ddgsPin" || true
+      else
+        "$hermesDir/venv/bin/python" -m pip install "$ddgsPin" || true
+      fi
+    fi
   '';
 }
