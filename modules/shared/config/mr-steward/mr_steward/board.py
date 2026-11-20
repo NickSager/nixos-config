@@ -1,0 +1,95 @@
+"""The Hermes Kanban board as the check sees it, over the `hermes kanban` CLI."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass, field
+from typing import Protocol
+
+OPEN_STATUSES = frozenset({"todo", "ready", "running", "review", "blocked", "scheduled", "triage"})
+
+
+@dataclass(frozen=True)
+class Card:
+    id: str
+    title: str
+    body: str
+    status: str
+
+    @property
+    def is_open(self) -> bool:
+        return self.status in OPEN_STATUSES
+
+
+@dataclass(frozen=True)
+class NewCard:
+    title: str
+    body: str
+    assignee: str
+    idempotency_key: str
+    skills: tuple[str, ...] = ("mr-steward",)
+    parents: tuple[str, ...] = ()
+    project: str | None = None  # Hermes project slug; None means a scratch workspace
+    branch: str | None = None
+
+
+class Board(Protocol):
+    def cards(self, board: str) -> list[Card]: ...
+    def parked_at(self, board: str, card_id: str) -> float | None: ...
+    def create(self, board: str, card: NewCard) -> str: ...
+    def unblock(self, board: str, card_id: str, reason: str) -> None: ...
+    def complete(self, board: str, card_id: str, summary: str) -> bool: ...
+
+
+@dataclass
+class HermesBoard:
+    hermes: str = "hermes"
+    _cache: dict[str, list[Card]] = field(default_factory=dict)
+
+    def _run(self, board: str, *args: str, stdin: str | None = None) -> str:
+        return subprocess.run(
+            [self.hermes, "kanban", "--board", board, *args],
+            input=stdin, check=True, capture_output=True, text=True,
+        ).stdout
+
+    def cards(self, board: str) -> list[Card]:
+        if board not in self._cache:
+            raw = json.loads(self._run(board, "list", "--json"))
+            self._cache[board] = [Card(t["id"], t["title"], t.get("body") or "", t["status"]) for t in raw]
+        return self._cache[board]
+
+    def parked_at(self, board: str, card_id: str) -> float | None:
+        events = json.loads(self._run(board, "show", card_id, "--json")).get("events", [])
+        stamps = [e["created_at"] for e in events if e.get("kind") == "scheduled"]
+        return float(max(stamps)) if stamps else None
+
+    def create(self, board: str, card: NewCard) -> str:
+        args = ["create", card.title, "--body-file", "-", "--assignee", card.assignee,
+                "--idempotency-key", card.idempotency_key, "--json"]
+        for skill in card.skills:
+            args += ["--skill", skill]
+        for parent in card.parents:
+            args += ["--parent", parent]
+        if card.project:
+            args += ["--workspace", "worktree", "--project", card.project]
+            if card.branch:
+                args += ["--branch", card.branch]
+        else:
+            args += ["--workspace", "scratch"]
+        created = json.loads(self._run(board, *args, stdin=card.body))
+        self._cache.pop(board, None)
+        return created["id"]
+
+    def unblock(self, board: str, card_id: str, reason: str) -> None:
+        self._run(board, "unblock", card_id, "--reason", reason)
+        self._cache.pop(board, None)
+
+    def complete(self, board: str, card_id: str, summary: str) -> bool:
+        try:
+            self._run(board, "complete", card_id, "--summary", summary)
+        except subprocess.CalledProcessError:
+            return False
+        finally:
+            self._cache.pop(board, None)
+        return True
