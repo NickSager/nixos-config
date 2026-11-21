@@ -71,7 +71,7 @@ Each run:
    - `kanban_comment` exactly `mr-steward reviewed head <sha>; open threads: <ids>`, then `kanban_schedule` with reason `Waiting on author`.
 6. If the MR is clean (none of your threads remain open and you found nothing new): `kanban_comment` the `reviewed head` line, then `kanban_block` with reason `Ready for Nick's review: <MR URL>` and a summary of what you checked. Do not post or approve. The GitLab reviewer state stays as it is for Nick to change.
 
-The check releases a parked card when the author pushes or replies, and completes the card when the MR closes. A blocked card stays blocked until Nick acts or the MR closes. If Nick completes a review card, no new one is made for that MR. If he archives it while still a reviewer, the next check starts a fresh review card.
+The check releases a parked card when the author pushes or replies, and completes the card when the MR closes. A blocked card stays blocked until Nick acts or the MR closes. If Nick completes a review card, no new one is made for that MR. Archiving it doesn't change that.
 
 ## Never
 

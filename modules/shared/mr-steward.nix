@@ -21,6 +21,8 @@ let
     jira_projects = {
       TAK = { board = "takeoff"; };
     };
+    # MRs the check leaves alone (handled some other way).
+    ignore = [ "beacon-ecm/qxo-monorepo!10916" ];
     # GitLab repo -> board -> Hermes project whose primary checkout hosts card worktrees.
     repos = {
       "beacon-ecm/qxo-monorepo" = { takeoff = "takeoff"; };

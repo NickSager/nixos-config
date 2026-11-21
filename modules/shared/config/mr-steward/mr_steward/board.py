@@ -7,6 +7,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Protocol
 
+# Archived cards are listed too, so a finished review stays finished after archiving.
 OPEN_STATUSES = frozenset({"todo", "ready", "running", "review", "blocked", "scheduled", "triage"})
 
 
@@ -55,7 +56,7 @@ class HermesBoard:
 
     def cards(self, board: str) -> list[Card]:
         if board not in self._cache:
-            raw = json.loads(self._run(board, "list", "--json"))
+            raw = json.loads(self._run(board, "list", "--archived", "--json"))
             self._cache[board] = [Card(t["id"], t["title"], t.get("body") or "", t["status"]) for t in raw]
         return self._cache[board]
 

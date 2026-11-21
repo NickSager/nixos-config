@@ -210,6 +210,14 @@ class FeedbackRounds(unittest.TestCase):
         self.assertEqual(run(gl, board), ["create feedback round 2 for group/repo!1 on takeoff (1 threads)"])
 
 
+    def test_ignored_mr_is_left_alone(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME)], reviews=[mr_json(5, "bob")],
+                        discussions={1: [{"id": "d1", "notes": [note(1, "bob")]}]})
+        board = FakeBoard()
+        settings = Settings(**{**SETTINGS.__dict__, "ignore": frozenset({f"{REPO}!1", f"{REPO}!5"})})
+        self.assertEqual(Steward(settings, GitLab(ME, gl), board).run(), [])
+
+
 class ReviewCards(unittest.TestCase):
     def test_review_request_creates_one_card(self):
         gl = FakeGitLab(reviews=[mr_json(5, "bob")])
@@ -247,6 +255,12 @@ class ReviewCards(unittest.TestCase):
         board.add("takeoff", "Review", f"<!-- mr-steward:review {REPO}!5 -->", "done")
         self.assertEqual(run(gl, board), [])
         self.assertEqual(board.created, [])
+
+    def test_archived_review_card_is_not_recreated(self):
+        gl = FakeGitLab(reviews=[mr_json(5, "bob")])
+        board = FakeBoard()
+        board.add("takeoff", "Review", f"<!-- mr-steward:review {REPO}!5 -->", "archived")
+        self.assertEqual(run(gl, board), [])
 
     def test_triage_card_for_closed_mr_is_reported_not_moved(self):
         gl = FakeGitLab(mrs={5: mr_json(5, "bob", state="closed")})

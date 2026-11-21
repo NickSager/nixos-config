@@ -36,6 +36,7 @@ class Settings:
     glab: str = "glab"
     jira_projects: dict = field(default_factory=dict)
     repos: dict = field(default_factory=dict)  # repo path -> {board: hermes project slug}
+    ignore: frozenset = frozenset()  # MR refs ("group/repo!123") the check leaves alone
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
@@ -46,6 +47,7 @@ class Settings:
             default=raw["default"],
             jira_projects=raw.get("jira_projects", {}),
             repos=raw.get("repos", {}),
+            ignore=frozenset(raw.get("ignore", [])),
         )
 
     def route(self, mr: MergeRequest) -> Route:
@@ -251,6 +253,8 @@ class Steward:
 
     def review_requests(self) -> None:
         for mr in self.forge.mrs_awaiting_my_review():
+            if mr.ref in self.settings.ignore:
+                continue
             route = self.settings.route(mr)
             every = review_cards(self.board.cards(route.board), mr.ref)
             existing = [c for c in every if c.is_open]
@@ -305,6 +309,8 @@ class Steward:
 
     def feedback_rounds(self) -> None:
         for mr in self.forge.my_open_mrs():
+            if mr.ref in self.settings.ignore:
+                continue
             todo = unanswered(self.forge.threads(mr), self.settings.user)
             if not todo:
                 continue
