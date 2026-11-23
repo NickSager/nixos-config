@@ -17,6 +17,15 @@ and its `Log.md` links it. Never pass the project folder itself
 (`work/active/<Project>`): records there clutter the project root. Without
 `folder` the record falls back to `inbox/`.
 
+## Plain language
+
+Write everything for people (chat replies, MR and PR descriptions, tickets,
+commit messages, docs, comments) in plain English the reader already knows.
+Never invent jargon, and do not use insider or method jargon (such as "tracer
+bullet" or "vertical slice") that the reader may not know: describe what the
+thing is or does instead. Keep a technical term only when it is standard in the
+reader's field, and say what it means the first time if they may not know it.
+
 ## Poteto execution routing
 
 When Poteto Mode runs in Hermes, select the Hermes runtime reference before
