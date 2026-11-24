@@ -118,6 +118,8 @@ for skill in om-standup om-weekly; do
   if grep -q ': `obsidian daily:read`$' "$mind/.agents/skills/$skill/SKILL.md"; then exit 1; fi
   grep -Fq 'never run `obsidian daily:read`' "$mind/.agents/skills/$skill/SKILL.md"
 done
+if grep -q 'List Obsidian-tracked tasks: `obsidian tasks daily' "$mind/.agents/skills/om-standup/SKILL.md"; then exit 1; fi
+grep -Fq 'never run `obsidian tasks daily todo`' "$mind/.agents/skills/om-standup/SKILL.md"
 [ "$(grep -c 'NIX-MANAGED: OM PROJECT RECORDING START' "$mind/brain/CLAUDE-global.md")" = 1 ]
 [ "$(grep -c 'NIX-MANAGED: OM PROJECT RECORDING START' "$HOME/.hermes/SOUL.md")" = 1 ]
 [ "$(grep -c 'NIX-MANAGED: OM PROJECT RECORDING START' "$HOME/.hermes/profiles/work/SOUL.md")" = 1 ]

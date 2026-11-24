@@ -136,10 +136,13 @@ export_skills() {
   local stage_manifest="$mind_dir/.obsidian-mind-stage-paths"
   local next_manifest
   local command name skill_dir description skill_file rel
-  # `obsidian daily:read` creates an empty daily note at the vault root when
-  # none exists, so exported skills read existing files instead.
+  # `obsidian daily:read` and `obsidian tasks daily ...` both create an empty
+  # daily note at the vault root when none exists, so exported skills read
+  # existing files instead and skip the daily-note task listing.
   # shellcheck disable=SC2016 # backticks are literal Markdown
   local daily_read_fix='s/: `obsidian daily:read`$/ (`YYYY-MM-DD.md` at the vault root). Read only files that already exist; never run `obsidian daily:read`, which creates an empty note when none exists./'
+  # shellcheck disable=SC2016 # backticks are literal Markdown
+  local daily_tasks_fix='s/^\([0-9]*\)\. List Obsidian-tracked tasks: `obsidian tasks daily todo`.*$/\1. Skip daily-note tasks: never run `obsidian tasks daily todo`, which creates an empty daily note when none exists. The injected Open Tasks section already covers checkbox tasks in active notes and the vault root./'
 
   [ -d "$commands" ] || die "missing upstream command directory: $commands"
   next_manifest="$(mktemp "${manifest}.tmp.XXXXXX")"
@@ -175,7 +178,7 @@ export_skills() {
         NR == 1 && $0 == "---" { frontmatter = 1; next }
         frontmatter && $0 == "---" { frontmatter = 0; next }
         !frontmatter { print }
-      ' "$command" | sed "$daily_read_fix"
+      ' "$command" | sed -e "$daily_read_fix" -e "$daily_tasks_fix"
     } > "$skill_file"
     install_if_changed "$skill_file" "$skill_dir/SKILL.md"
     rm -f "$skill_file"
