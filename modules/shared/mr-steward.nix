@@ -31,6 +31,10 @@ let
   settings = {
     gitlab_user = "NSag8862";
     glab = "${pkgs.glab}/bin/glab";
+    # Posts the "MR ready for your review" notification; clicking it opens the MR.
+    # macOS blocks it until it is allowed under System Settings > Notifications;
+    # until then the check falls back to AppleScript's notification.
+    terminal_notifier = "${pkgs.terminal-notifier}/bin/terminal-notifier";
     default = { board = "default"; implementer = "work-implementer"; reviewer = "work-reviewer"; };
     # Jira project key -> board (and optional implementer/reviewer overrides).
     jira_projects = {

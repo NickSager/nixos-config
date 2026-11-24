@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 
 from mr_steward.board import HermesBoard  # noqa: E402
 from mr_steward.forge import GitLab  # noqa: E402
+from mr_steward.notify import MacNotifier  # noqa: E402
 from mr_steward.steward import Settings, Steward  # noqa: E402
 
 
@@ -28,7 +29,8 @@ def main() -> int:
     settings = Settings.load(Path(args.settings))
     hermes = shutil.which("hermes") or os.path.expanduser("~/.hermes/hermes-agent/.hermes/bin/hermes")
 
-    steward = Steward(settings, GitLab.with_glab(settings.user, settings.glab), HermesBoard(hermes), dry_run=args.dry_run)
+    steward = Steward(settings, GitLab.with_glab(settings.user, settings.glab), HermesBoard(hermes),
+                      notifier=MacNotifier(settings.terminal_notifier), dry_run=args.dry_run)
     for line in steward.run():
         print(line)
     return 0

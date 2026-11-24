@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .board import Board, Card, NewCard
 from .forge import Forge, MergeRequest, Thread
+from .notify import Notifier
 
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-(\d+)\b")
 
@@ -37,6 +38,7 @@ class Settings:
     jira_projects: dict = field(default_factory=dict)
     repos: dict = field(default_factory=dict)  # repo path -> {board: hermes project slug}
     ignore: frozenset = frozenset()  # MR refs ("group/repo!123") the check leaves alone
+    terminal_notifier: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
@@ -48,6 +50,7 @@ class Settings:
             jira_projects=raw.get("jira_projects", {}),
             repos=raw.get("repos", {}),
             ignore=frozenset(raw.get("ignore", [])),
+            terminal_notifier=raw.get("terminal_notifier"),
         )
 
     def route(self, mr: MergeRequest) -> Route:
@@ -76,6 +79,9 @@ def jira_key(mr: MergeRequest) -> str | None:
 # ── Card markers ────────────────────────────────────────────────────────────
 
 REVIEW_MARK = "<!-- mr-steward:review {ref} -->"
+REVIEW_URL = re.compile(r"merge request for Nick: (\S+)")
+READY_REASON = "Ready for Nick's review"  # the reviewer blocks a clean review card with this reason
+NOTIFIED = "mr-steward notified Nick"  # card comment that records the notification
 ROUND_MARK = "<!-- mr-steward:round {ref} n={n} -->"
 MARK = re.compile(r"<!-- mr-steward:(review|round) (\S+!\d+)(?: n=(\d+))? -->")
 
@@ -227,6 +233,7 @@ class Steward:
     settings: Settings
     forge: Forge
     board: Board
+    notifier: Notifier | None = None
     dry_run: bool = False
     actions: list[str] = field(default_factory=list)
 
@@ -246,6 +253,7 @@ class Steward:
     def run(self) -> list[str]:
         self.review_requests()
         self.close_finished_reviews()
+        self.announce_ready_reviews()
         self.feedback_rounds()
         return self.actions
 
@@ -304,6 +312,32 @@ class Steward:
                     self.board.unblock(board, card.id, f"{why}; close the card")
                     done = self.board.complete(board, card.id, why)
                     self.actions.append(f"{'complete' if done else 'could not complete'} {card.id} ({ref}): {why}")
+
+    def announce_ready_reviews(self) -> None:
+        """Notify Nick once each time a reviewer blocks a review card as ready for him."""
+        if self.notifier is None:
+            return
+        for board in self.settings.boards():
+            for card in review_cards(self.board.cards(board)):
+                if card.status != "blocked":
+                    continue
+                block = self.board.last_block(board, card.id)
+                if block is None or not block[1].startswith(READY_REASON):
+                    continue
+                told = self.board.last_comment_at(board, card.id, NOTIFIED)
+                if told is not None and told >= block[0]:
+                    continue
+                ref = _marks(card)[1]
+                url = (m.group(1) if (m := REVIEW_URL.search(card.body)) else "")
+                message = f"announce {card.id} ({ref}): ready for Nick's review"
+                if self.dry_run:
+                    self.actions.append("would " + message)
+                    continue
+                if not self.notifier.notify("MR ready for your review", ref.split("/")[-1], card.title, url):
+                    self.actions.append(f"could not notify for {card.id} ({ref}); will retry next run")
+                    continue
+                self.board.comment(board, card.id, f"{NOTIFIED}: ready for review")
+                self.actions.append(message)
 
     # Feedback on Nick's MRs
 

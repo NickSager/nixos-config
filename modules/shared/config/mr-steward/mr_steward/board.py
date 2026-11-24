@@ -41,6 +41,9 @@ class Board(Protocol):
     def create(self, board: str, card: NewCard) -> str: ...
     def unblock(self, board: str, card_id: str, reason: str) -> None: ...
     def complete(self, board: str, card_id: str, summary: str) -> bool: ...
+    def last_block(self, board: str, card_id: str) -> tuple[float, str] | None: ...
+    def last_comment_at(self, board: str, card_id: str, prefix: str) -> float | None: ...
+    def comment(self, board: str, card_id: str, text: str) -> None: ...
 
 
 @dataclass
@@ -60,10 +63,27 @@ class HermesBoard:
             self._cache[board] = [Card(t["id"], t["title"], t.get("body") or "", t["status"]) for t in raw]
         return self._cache[board]
 
+    def _show(self, board: str, card_id: str) -> dict:
+        return json.loads(self._run(board, "show", card_id, "--json"))
+
     def parked_at(self, board: str, card_id: str) -> float | None:
-        events = json.loads(self._run(board, "show", card_id, "--json")).get("events", [])
-        stamps = [e["created_at"] for e in events if e.get("kind") == "scheduled"]
+        stamps = [e["created_at"] for e in self._show(board, card_id).get("events", []) if e.get("kind") == "scheduled"]
         return float(max(stamps)) if stamps else None
+
+    def last_block(self, board: str, card_id: str) -> tuple[float, str] | None:
+        blocks = [e for e in self._show(board, card_id).get("events", []) if e.get("kind") == "blocked"]
+        if not blocks:
+            return None
+        latest = max(blocks, key=lambda e: e["created_at"])
+        return float(latest["created_at"]), (latest.get("payload") or {}).get("reason") or ""
+
+    def last_comment_at(self, board: str, card_id: str, prefix: str) -> float | None:
+        stamps = [c["created_at"] for c in self._show(board, card_id).get("comments", [])
+                  if (c.get("body") or "").startswith(prefix)]
+        return float(max(stamps)) if stamps else None
+
+    def comment(self, board: str, card_id: str, text: str) -> None:
+        self._run(board, "comment", card_id, text)
 
     def create(self, board: str, card: NewCard) -> str:
         args = ["create", card.title, "--body-file", "-", "--assignee", card.assignee,

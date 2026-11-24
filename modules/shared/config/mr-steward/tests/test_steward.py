@@ -63,6 +63,8 @@ class FakeGitLab:
 class FakeBoard:
     boards: dict = field(default_factory=dict)
     parked: dict = field(default_factory=dict)
+    blocks: dict = field(default_factory=dict)  # card id -> (time, reason)
+    comments: dict = field(default_factory=dict)  # card id -> [(time, body)]
     created: list = field(default_factory=list)
     _n: int = 0
 
@@ -96,6 +98,18 @@ class FakeBoard:
     def complete(self, board, card_id, summary):
         self._set(board, card_id, "done")
         return True
+
+    def last_block(self, board, card_id):
+        return self.blocks.get(card_id)
+
+    def last_comment_at(self, board, card_id, prefix):
+        stamps = [t for t, body in self.comments.get(card_id, []) if body.startswith(prefix)]
+        return max(stamps) if stamps else None
+
+    def comment(self, board, card_id, text):
+        self.comments.setdefault(card_id, []).append((self.now, text))
+
+    now: float = PARKED + 7200
 
     def status(self, board, card_id):
         return next(c.status for c in self.boards[board] if c.id == card_id)
@@ -283,6 +297,75 @@ class ReviewCards(unittest.TestCase):
             cid = board.add("takeoff", "Review", f"<!-- mr-steward:review {REPO}!5 -->", status)
             run(gl, board)
             self.assertEqual(board.status("takeoff", cid), "done", status)
+
+
+@dataclass
+class FakeNotifier:
+    works: bool = True
+    sent: list = field(default_factory=list)
+
+    def notify(self, title, subtitle, message, url):
+        if self.works:
+            self.sent.append((title, subtitle, message, url))
+        return self.works
+
+
+READY = "Ready for Nick's review: https://gitlab.com/group/repo/-/merge_requests/5"
+REVIEW_BODY = (f"<!-- mr-steward:review {REPO}!5 -->\n"
+               f"Review of someone else's merge request for Nick: https://gitlab.com/{REPO}/-/merge_requests/5\n")
+
+
+class ReadyNotifications(unittest.TestCase):
+    def _board(self, status="blocked", reason=READY):
+        board = FakeBoard()
+        cid = board.add("takeoff", "Review !5: feat: TAK-57 api", REVIEW_BODY, status)
+        board.blocks[cid] = (PARKED, reason)
+        return board, cid
+
+    def _run(self, board, notifier):
+        gl = FakeGitLab(reviews=[mr_json(5, "bob")])
+        return Steward(SETTINGS, GitLab(ME, gl), board, notifier=notifier).run()
+
+    def test_clean_review_notifies_once_with_the_mr_link(self):
+        board, cid = self._board()
+        notifier = FakeNotifier()
+        self._run(board, notifier)
+        self._run(board, notifier)
+        [(title, subtitle, message, url)] = notifier.sent
+        self.assertEqual(url, f"https://gitlab.com/{REPO}/-/merge_requests/5")
+        self.assertEqual(subtitle, "repo!5")
+        self.assertIn("TAK-57", message)
+        self.assertEqual(board.status("takeoff", cid), "blocked")
+
+    def test_ready_again_after_a_new_block_notifies_again(self):
+        board, cid = self._board()
+        notifier = FakeNotifier()
+        self._run(board, notifier)
+        board.blocks[cid] = (board.now + 3600, READY)
+        board.now += 7200
+        self._run(board, notifier)
+        self.assertEqual(len(notifier.sent), 2)
+
+    def test_other_block_reasons_and_statuses_are_quiet(self):
+        for status, reason in (("blocked", "Needs a design decision"), ("scheduled", READY)):
+            board, _ = self._board(status, reason)
+            notifier = FakeNotifier()
+            self._run(board, notifier)
+            self.assertEqual(notifier.sent, [], (status, reason))
+
+    def test_failed_notification_is_retried_next_run(self):
+        board, cid = self._board()
+        failing = FakeNotifier(works=False)
+        [line] = self._run(board, failing)
+        self.assertIn("could not notify", line)
+        self.assertEqual(board.comments.get(cid), None)
+        working = FakeNotifier()
+        self._run(board, working)
+        self.assertEqual(len(working.sent), 1)
+
+    def test_no_notifier_means_no_notification_step(self):
+        board, cid = self._board()
+        self.assertEqual(run(FakeGitLab(reviews=[mr_json(5, "bob")]), board), [])
 
 
 class Adapter(unittest.TestCase):
