@@ -80,14 +80,16 @@ let
 
   # Atlassian Rovo MCP tool allowlist. Managed lists replace the user list wholesale,
   # so this is the complete set. Jira and Confluence writes are enabled; executeWrite
-  # reaches write operations that are not exposed as primary tools. Destructive
-  # operations (executeDestructive) stay excluded.
+  # reaches write operations that are not exposed as primary tools. executeDestructive
+  # is included because Atlassian puts Jira releases (create, update, release,
+  # archive) behind it along with deletes; deletes need Nick's approval in chat.
   atlassianTools = [
     "getAccessibleAtlassianResources"
     "atlassianUserInfo"
     "discover"
     "executeRead"
     "executeWrite"
+    "executeDestructive"
     "search"
     "getTeamworkGraphContext"
     "getTeamworkGraphObject"
