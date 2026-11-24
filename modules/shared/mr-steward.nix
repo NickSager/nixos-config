@@ -1,18 +1,33 @@
-# MR steward: an hourly Hermes cron job that turns GitLab review activity into
-# Kanban cards (feedback rounds on Nick's MRs, reviews of MRs assigned to him).
+# MR steward: a Hermes cron job that turns GitLab review activity into Kanban
+# cards (feedback rounds on Nick's MRs, reviews of MRs assigned to him).
 #
 # The check is a script-only job (no model runs unless it creates or releases a
 # card). Hermes only runs cron scripts that live under ~/.hermes/scripts, so the
 # tested package is copied there on activation rather than symlinked. The worker
 # instructions are the `mr-steward` skill, installed by skills.nix.
+#
+# Activation installs the script only. The cron job itself is created by hand on
+# the machines that should run it, and lives in ~/.hermes/cron/jobs.json, which
+# a switch never touches:
+#
+#   hermes cron create "0 8-18 * * 1-5" --name mr-steward \
+#     --script mr-steward-check.py --no-agent --deliver local
+#
+# The schedule's five fields are minute, hour, day of month, month, day of week:
+#   0     at minute 0, the top of the hour
+#   8-18  hours 8 through 18, so 8:00 to 18:00 local time
+#   *     any day of the month
+#   *     any month
+#   1-5   Monday through Friday
+# That is 11 runs a weekday (8:00, 9:00, ... 18:00) and none on weekends.
+# Change it later with `hermes cron edit <id> --schedule "<expr>"`; `hermes cron
+# list` shows the id and next run. `--no-agent` runs only the script with no
+# model, and `--deliver local` keeps its output on this machine instead of
+# sending it to a chat.
 
 { config, lib, pkgs, ... }:
 
 let
-  # The one place to change how often the check runs (cron expression or e.g. "every 4h").
-  schedule = "0 8-18 * * 1-5";
-  enabled = true;
-
   settings = {
     gitlab_user = "NSag8862";
     glab = "${pkgs.glab}/bin/glab";
@@ -43,41 +58,12 @@ let
 in
 {
   home.activation.mrSteward = lib.hm.dag.entryAfter [ "writeBoundary" "aiAgents" ] ''
-    hermes="$HOME/.hermes/hermes-agent/.hermes/bin/hermes"
-    if [ -x "$hermes" ]; then
-      dest="$HOME/.hermes/scripts"
-      mkdir -p "$dest"
-      if [ -d "$dest/mr_steward" ]; then chmod -R u+w "$dest/mr_steward"; rm -r "$dest/mr_steward"; fi
-      cp -R ${package}/mr_steward "$dest/mr_steward"
-      chmod -R u+w "$dest/mr_steward"
-      install -m 0644 ${package}/mr-steward-check.py "$dest/mr-steward-check.py"
-      install -m 0644 ${settingsFile} "$dest/mr_steward/settings.json"
-
-      # The job is a convenience; a failure here must never fail the switch.
-      # Called from `if`, so set -e is off inside: every step returns 1 itself.
-      syncMrStewardJob() {
-        jobs="$HOME/.hermes/cron/jobs.json"
-        lookup() { [ -f "$jobs" ] && ${pkgs.jq}/bin/jq -r --arg id "''${2:-}" "$1" "$jobs" 2>/dev/null | head -n 1 || true; }
-        id=$(lookup '.jobs[]? | select(.name == "mr-steward") | .id')
-        if [ -z "$id" ]; then
-          "$hermes" cron create ${lib.escapeShellArg schedule} --name mr-steward \
-            --script mr-steward-check.py --no-agent --deliver local >/dev/null || return 1
-          id=$(lookup '.jobs[]? | select(.name == "mr-steward") | .id')
-          [ -n "$id" ] || return 1
-        elif [ "$(lookup '.jobs[] | select(.id == $id) | .schedule.expr' "$id")" != ${lib.escapeShellArg schedule} ] \
-          && [ "$(lookup '.jobs[] | select(.id == $id) | .schedule.display' "$id")" != ${lib.escapeShellArg schedule} ]; then
-          "$hermes" cron edit "$id" --schedule ${lib.escapeShellArg schedule} >/dev/null || return 1
-        fi
-        enabledNow=$(lookup '.jobs[] | select(.id == $id) | .enabled' "$id")
-        ${if enabled then ''
-          [ "$enabledNow" = true ] || "$hermes" cron resume "$id" >/dev/null || return 1
-        '' else ''
-          [ "$enabledNow" = false ] || "$hermes" cron pause "$id" >/dev/null || return 1
-        ''}
-      }
-      if ! syncMrStewardJob; then
-        echo "mr-steward: could not create or update the cron job; check 'hermes cron list'" >&2
-      fi
-    fi
+    dest="$HOME/.hermes/scripts"
+    mkdir -p "$dest"
+    if [ -d "$dest/mr_steward" ]; then chmod -R u+w "$dest/mr_steward"; rm -r "$dest/mr_steward"; fi
+    cp -R ${package}/mr_steward "$dest/mr_steward"
+    chmod -R u+w "$dest/mr_steward"
+    install -m 0644 ${package}/mr-steward-check.py "$dest/mr-steward-check.py"
+    install -m 0644 ${settingsFile} "$dest/mr_steward/settings.json"
   '';
 }
