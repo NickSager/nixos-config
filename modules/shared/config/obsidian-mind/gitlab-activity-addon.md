@@ -1,0 +1,36 @@
+
+## Nix-managed GitLab activity and reviews
+
+Every standup includes a **GitLab Activity and Reviews** section. Nick reads it
+here instead of being notified, so cover it even when nothing happened, and say
+so plainly ("no human review came in overnight").
+
+Query GitLab with `glab api` from inside a repo checkout such as
+`~/Documents/qxo-takeoff`; the vault has no Git remote, so `glab` errors there.
+Never use a browser for GitLab. "Since yesterday" means since 17:00 local time
+on the previous working day (Friday for a Monday standup).
+
+1. **Nick's open MRs.** `merge_requests?scope=created_by_me&state=opened`. For
+   each, read `projects/<url-encoded project>/merge_requests/<iid>/notes?sort=desc&per_page=100`
+   filtered to `created_at` since yesterday, plus `/pipelines` (latest) and
+   `/approvals`. Report a short timeline in local time: who commented, what was
+   fixed and resolved, which threads are still open, bot failures, pipeline
+   state, approvals given and still needed, and draft status.
+2. **Reviews assigned to Nick.** `merge_requests?scope=all&reviewer_username=NSag8862&state=opened`,
+   leaving out his own MRs. For each, find its mr-steward review card: search
+   the `default` and `takeoff` boards (`hermes kanban --board <b> list --archived --json`)
+   for a body containing `<!-- mr-steward:review <group/repo!iid> -->`. Report
+   the MR, author, title, and the card state:
+   - `blocked` with a reason starting `Ready for Nick's review`: **ready for
+     Nick**. List these first. They stay on the list until he finishes the card.
+   - `scheduled`: findings posted, waiting on the author.
+   - `ready` or `running`: the reviewer is working on it.
+   - `blocked` for any other reason: needs Nick, quote the reason.
+   - `done`: Nick already finished his review.
+   - No card: not picked up yet; the hourly check runs weekdays 08:00 to 18:00.
+3. **Feedback rounds on Nick's MRs.** Open cards whose body has
+   `<!-- mr-steward:round <ref> n=<n> -->`. Report each with its state; a
+   `blocked` round is waiting on Nick's answer, so quote its question.
+
+Keep it to what changed and what needs Nick. Put any review that is ready for
+him, and any blocked round, into **Suggested Focus**.

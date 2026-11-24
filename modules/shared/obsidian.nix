@@ -16,6 +16,8 @@ let
   omHermesInstructions = ./config/obsidian-mind/hermes-soul.md;
   omWrapUpAddon = ./config/obsidian-mind/wrap-up-addon.md;
   omLogSweepAddon = ./config/obsidian-mind/log-sweep-addon.md;
+  # Standup-only: the pull-based GitLab MR and review summary.
+  omGitlabActivityAddon = ./config/obsidian-mind/gitlab-activity-addon.md;
   omLogSweep = ./config/obsidian-mind/log-sweep.py;
   # Our Home page replaces upstream's and embeds our own Home.base views.
   omHome = ./config/obsidian-mind/Home.md;
@@ -210,6 +212,7 @@ in
       for cmd in om-standup om-tidy; do
         WITH_ADDON="$(mktemp)"
         cat ${mindSource}/.claude/commands/$cmd.md ${omLogSweepAddon} > "$WITH_ADDON"
+        if [ "$cmd" = om-standup ]; then cat ${omGitlabActivityAddon} >> "$WITH_ADDON"; fi
         ${mindIntegration}/bin/mind-agent-integration install-if-changed \
           "$WITH_ADDON" "$MIND_DIR/.claude/commands/$cmd.md"
         rm -f "$WITH_ADDON"
