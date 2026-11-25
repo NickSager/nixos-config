@@ -135,7 +135,7 @@ def author_active_since(forge: Forge, mr: MergeRequest, me: str, since: float) -
 def review_body(mr: MergeRequest, route: Route) -> str:
     fetch = (
         f"`git fetch origin {mr.target_branch} +refs/merge-requests/{mr.iid}/head:refs/mr-steward/review-{mr.iid}` "
-        f"(works for forks too), then `git reset --hard refs/mr-steward/review-{mr.iid}`. This branch is local only; never push it."
+        f"(works for forks too), then `git switch --detach refs/mr-steward/review-{mr.iid}`. This checkout is local only; never push it."
     )
     checkout = (
         f"Your worktree is on the throwaway branch `mr-steward/{slug(mr)}-review-{mr.iid}`. At the start of every run: {fetch}"
@@ -183,7 +183,8 @@ Round base: the MR head was `{mr.sha}` and the newest unanswered note was `{newe
 Note IDs only grow, so a note by Nick's account with an ID above `{newest}` was posted after this round began.
 
 At the start of every run, `git fetch origin {mr.source_branch}`. If `git rev-list origin/{mr.source_branch}..HEAD`
-is empty (first run, or a retry before any commit), run `git reset --hard origin/{mr.source_branch}`. Otherwise you
+is empty (first run, or a retry before any commit), run `git switch -C mr-steward/{slug(mr)}-{mr.iid}-n{newest} origin/{mr.source_branch}`
+(never `git reset --hard`: Nick's approval rules block it). Otherwise you
 already have round commits: keep them, never reset. Publish with `git push origin HEAD:{mr.source_branch}`;
 never force-push and never merge another branch in."""
     if original is not None:

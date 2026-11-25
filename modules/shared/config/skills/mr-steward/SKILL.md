@@ -15,7 +15,7 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
 
 ### Implementer
 
-1. Run the checkout commands in the card body. They reset only when you have no round commits yet, so a card returned with requested changes keeps its work.
+1. Run the checkout commands in the card body. They reset only when you have no round commits yet, so a card returned with requested changes keeps its work. Move the branch with `git switch -C`, never `git reset --hard`, which Nick's approval rules block. If the switch refuses because a crashed run left uncommitted changes, save them with `git stash push -u` and say so in your reply plan.
 2. Move the Jira ticket in the card body to In Progress if it isn't already past it.
 3. For each listed thread, fetch the whole discussion: `glab api "projects/<url-encoded project>/merge_requests/<iid>/discussions/<thread id>"`. Then:
    - Read every note, the whole file the thread is anchored to, and the related parts of the MR diff.
