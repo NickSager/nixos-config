@@ -190,4 +190,11 @@ in
       done
     done
   '';
+
+  # Hermes installs as a git checkout that `hermes update` moves, which can drop
+  # a local fix. Patches in config/hermes-patches are applied on every switch,
+  # and the switch output warns when one conflicts or upstream no longer needs it.
+  home.activation.hermesLocalPatches = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    PATH="${pkgs.git}/bin:$PATH" ${pkgs.python3}/bin/python3 ${./config/hermes-patches}/apply.py || true
+  '';
 }

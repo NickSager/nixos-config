@@ -1,0 +1,11 @@
+[
+  {
+    "name": "voice-close-mic-on-stop",
+    "file": "voice-close-mic-on-stop.patch",
+    "why": "AudioRecorder keeps the microphone open between recordings, so the macOS mic indicator stays on until the gateway restarts. The patch closes the stream on every stop and cancel.",
+    "needed_while": {
+      "path": "tools/voice_mode.py",
+      "text": "The stream stays open for the lifetime of the recorder"
+    }
+  }
+]

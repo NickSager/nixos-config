@@ -1,0 +1,60 @@
+diff --git a/tests/tools/test_voice_mode.py b/tests/tools/test_voice_mode.py
+index 5688431246..091dd5573f 100644
+--- a/tests/tools/test_voice_mode.py
++++ b/tests/tools/test_voice_mode.py
+@@ -467,9 +467,26 @@ class TestAudioRecorderCancel:
+ 
+         assert recorder.is_recording is False
+         assert recorder._frames == []
+-        # Stream is kept alive (persistent) — cancel() does NOT close it.
+-        mock_stream.stop.assert_not_called()
+-        mock_stream.close.assert_not_called()
++        # cancel() releases the microphone.
++        mock_stream.close.assert_called_once()
++        assert recorder._stream is None
++
++    def test_stop_releases_microphone_and_next_start_reopens(self, mock_sd):
++        mock_sd.InputStream.side_effect = [MagicMock(), MagicMock()]
++
++        from tools.voice_mode import AudioRecorder
++
++        recorder = AudioRecorder()
++        recorder.start()
++        first = recorder._stream
++        recorder.stop()
++
++        first.close.assert_called_once()
++        assert recorder._stream is None
++
++        recorder.start()
++        assert recorder._stream is not None and recorder._stream is not first
++        assert mock_sd.InputStream.call_count == 2
+ 
+ # ============================================================================
+ # transcribe_recording
+diff --git a/tools/voice_mode.py b/tools/voice_mode.py
+index d48c4d636e..8f7e58af7a 100644
+--- a/tools/voice_mode.py
++++ b/tools/voice_mode.py
+@@ -875,8 +875,9 @@ class AudioRecorder(_RecorderBase):
+             logger.warning("Audio stream close timed out after %.1fs — forcing ahead", timeout)
+ 
+     def stop(self) -> Optional[str]:
+-        """Stop recording (stream stays alive) and return the WAV path, or None if unusable."""
++        """Stop recording, release the microphone, and return the WAV path, or None if unusable."""
+         wav_path = self._stop_capture()
++        self._close_stream_with_timeout()  # outside the lock: avoids deadlock with the callback
+         _park_live_session(wav_path, self._detach_live())
+         return wav_path
+ 
+@@ -913,8 +914,9 @@ class AudioRecorder(_RecorderBase):
+             live.cancel()
+ 
+     def cancel(self) -> None:
+-        """Stop recording and discard all captured audio (stream stays alive)."""
++        """Stop recording, discard all captured audio, and release the microphone."""
+         self._discard()
++        self._close_stream_with_timeout()
+         logger.info("Voice recording cancelled")
+ 
+     def shutdown(self) -> None:
