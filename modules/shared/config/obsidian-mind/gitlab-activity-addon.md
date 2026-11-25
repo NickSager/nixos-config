@@ -16,6 +16,12 @@ on the previous working day (Friday for a Monday standup).
    `/approvals`. Report a short timeline in local time: who commented, what was
    fixed and resolved, which threads are still open, bot failures, pipeline
    state, approvals given and still needed, and draft status.
+   Report the pipeline as one of: `success`, `failed` (name the failed jobs),
+   `running`, `stale` (latest pipeline SHA is not the MR head SHA), or
+   `none`. `none` is never green. If the MR targets a branch other than
+   `main` or `release/*`, say "no CI: stacked on <target>", because the repo's
+   `workflow:rules` only run merge request pipelines into `main` and
+   `release/*`. If it targets `main` and still has no pipeline, flag it.
 2. **Reviews assigned to Nick.** `merge_requests?scope=all&reviewer_username=NSag8862&state=opened`,
    leaving out his own MRs. For each, find its mr-steward review card: search
    the `default` and `takeoff` boards (`hermes kanban --board <b> list --archived --json`)
