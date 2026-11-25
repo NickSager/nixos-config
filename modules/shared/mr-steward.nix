@@ -38,8 +38,14 @@ let
     default = { board = "default"; implementer = "work-implementer"; reviewer = "work-reviewer"; };
     # Jira project key -> board (and optional implementer/reviewer overrides).
     jira_projects = {
-      TAK = { board = "takeoff"; };
+      # team: asked to review first on every MR in the project.
+      TAK = { board = "takeoff"; team = [ "maxvujovic" "jcrosetto" ]; };
     };
+    # Code-owner section -> who to ask when the project team doesn't own it.
+    # Empty sections are settled by asking Nick on a blocked card.
+    path_reviewers = { };
+    # Repo -> generated files a sync card may regenerate on a conflict.
+    generated = { };
     # MRs the check leaves alone (handled some other way).
     ignore = [ "beacon-ecm/qxo-monorepo!10916" ];
     # GitLab repo -> board -> Hermes project whose primary checkout hosts card worktrees.

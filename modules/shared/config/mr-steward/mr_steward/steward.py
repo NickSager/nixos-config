@@ -7,13 +7,15 @@ board say right now, and cards are found again by the marker in their body.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
-from dataclasses import dataclass, field
+import urllib.parse
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .board import Board, Card, NewCard
-from .forge import Forge, MergeRequest, Thread
+from .forge import Forge, MergeRequest, OwnerRule, Pipeline, Thread
 from .notify import Notifier
 
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-(\d+)\b")
@@ -28,6 +30,7 @@ class Route:
     implementer: str
     reviewer: str
     project: str | None  # Hermes project slug for worktrees in this repo
+    team: tuple[str, ...] = ()  # GitLab usernames asked to review first
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,10 @@ class Settings:
     repos: dict = field(default_factory=dict)  # repo path -> {board: hermes project slug}
     ignore: frozenset = frozenset()  # MR refs ("group/repo!123") the check leaves alone
     terminal_notifier: str | None = None
+    # Code-owner path pattern -> usernames to ask, for sections the project team doesn't own.
+    path_reviewers: dict = field(default_factory=dict)
+    # repo path -> [{"glob": ..., "command": ...}]: generated files a sync may regenerate on conflict.
+    generated: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
@@ -51,13 +58,16 @@ class Settings:
             repos=raw.get("repos", {}),
             ignore=frozenset(raw.get("ignore", [])),
             terminal_notifier=raw.get("terminal_notifier"),
+            path_reviewers=raw.get("path_reviewers", {}),
+            generated=raw.get("generated", {}),
         )
 
     def route(self, mr: MergeRequest) -> Route:
         key = jira_key(mr)
         cfg = {**self.default, **(self.jira_projects.get(key.split("-")[0], {}) if key else {})}
         board = cfg["board"]
-        return Route(board, cfg["implementer"], cfg["reviewer"], self.repos.get(mr.project, {}).get(board))
+        return Route(board, cfg["implementer"], cfg["reviewer"], self.repos.get(mr.project, {}).get(board),
+                     tuple(cfg.get("team", ())))
 
     def boards(self) -> list[str]:
         names = [self.default["board"]] + [p.get("board", self.default["board"]) for p in self.jira_projects.values()]
@@ -83,7 +93,19 @@ REVIEW_URL = re.compile(r"merge request for Nick: (\S+)")
 READY_REASON = "Ready for Nick's review"  # the reviewer blocks a clean review card with this reason
 NOTIFIED = "mr-steward notified Nick"  # card comment that records the notification
 ROUND_MARK = "<!-- mr-steward:round {ref} n={n} -->"
-MARK = re.compile(r"<!-- mr-steward:(review|round) (\S+!\d+)(?: n=(\d+))? -->")
+SYNC_MARK = "<!-- mr-steward:sync {ref} -->"
+CI_MARK = "<!-- mr-steward:ci {ref} -->"
+REVIEWERS_MARK = "<!-- mr-steward:reviewers {ref} -->"
+MARK = re.compile(r"<!-- mr-steward:(review|round|sync|ci|reviewers) (\S+!\d+)(?: n=(\d+))? -->")
+# Kinds whose worker pushes to Nick's MR branch: at most one open at a time per MR.
+WRITERS = frozenset({"round", "sync", "ci"})
+# "deleted the `old` branch. This merge request now targets the `main` branch" (seen on !11341), or a hand change.
+RETARGET = re.compile(r"deleted the `([^`]+)` branch\. This merge request now targets the `([^`]+)` branch"
+                      r"|changed target branch from `([^`]+)` to `([^`]+)`")
+
+
+def is_trunk(branch: str) -> bool:
+    return branch == "main" or branch.startswith("release/")
 
 
 def _marks(card: Card) -> tuple[str, str, int] | None:
@@ -93,6 +115,19 @@ def _marks(card: Card) -> tuple[str, str, int] | None:
 
 def review_cards(cards: list[Card], ref: str | None = None) -> list[Card]:
     return [c for c in cards if (mk := _marks(c)) and mk[0] == "review" and (ref is None or mk[1] == ref)]
+
+
+def key_mark(key: str) -> str:
+    return f"\n<!-- {key} -->\n"
+
+
+def has_key(cards: list[Card], key: str) -> bool:
+    return any(key_mark(key).strip() in c.body for c in cards)
+
+
+def writer_busy(cards: list[Card], ref: str) -> Card | None:
+    """The open card already pushing to this MR's branch, if any."""
+    return next((c for c in cards if c.is_open and (mk := _marks(c)) and mk[0] in WRITERS and mk[1] == ref), None)
 
 
 def round_cards(cards: list[Card], ref: str) -> list[Card]:
@@ -187,21 +222,7 @@ is empty (first run, or a retry before any commit), run `git switch -C mr-stewar
 (never `git reset --hard`: Nick's approval rules block it). Otherwise you
 already have round commits: keep them, never reset. Publish with `git push origin HEAD:{mr.source_branch}`;
 never force-push and never merge another branch in."""
-    if original is not None:
-        context = (
-            f"## Context from the original ticket card {original.id}\n\nContext only. Its source of truth, "
-            "acceptance criteria, repo rules, checks and conventions apply to this round. Its branch, Jira-status, review, "
-            "publish, draft-MR and next-branch steps were removed; the round steps above replace them.\n\n"
-            + _strip_steps(original.body)
-        )
-    else:
-        context = (
-            "## Ticket context\n\n"
-            + (f"Jira: https://becn.atlassian.net/browse/{key}. Read it with the Atlassian MCP before starting; "
-               "its acceptance criteria still define done.\n" if key else "No Jira ticket was found for this MR.\n")
-            + "Read the repo's AGENTS.md files for the touched paths and run the checks they name "
-              "for every package you touch.\n"
-        )
+    context = ticket_context(mr, original)
     record = (f"comment once on `{key}` in Jira with the threads, commit SHA and verdict"
               if key else "add one top-level MR note with the commit SHA and verdict")
     return f"""{ROUND_MARK.format(ref=mr.ref, n=n)}
@@ -223,6 +244,100 @@ reply from the latest reply plan; resolve the threads marked resolve; {record}.
 If any step fails, request changes with the error instead of completing.
 
 {context}
+"""
+
+
+def ticket_context(mr: MergeRequest, original: Card | None) -> str:
+    key = jira_key(mr)
+    if original is not None:
+        return (
+            f"## Context from the original ticket card {original.id}\n\nContext only. Its source of truth, "
+            "acceptance criteria, repo rules, checks and conventions apply. Its branch, Jira-status, review, "
+            "publish, draft-MR and next-branch steps were removed; the steps above replace them.\n\n"
+            + _strip_steps(original.body)
+        )
+    return (
+        "## Ticket context\n\n"
+        + (f"Jira: https://becn.atlassian.net/browse/{key}. Read it with the Atlassian MCP before starting.\n"
+           if key else "No Jira ticket was found for this MR.\n")
+        + "Read the repo's AGENTS.md files for the touched paths and run the checks they name "
+          "for every package you touch.\n"
+    )
+
+
+def _worktree(mr: MergeRequest, route: Route, kind: str) -> str:
+    if route.project:
+        return "Your worktree is set up on the throwaway branch the steps below name."
+    return f"You have a scratch workspace. Clone the repo there once: `glab repo clone {mr.project} repo`."
+
+
+def _checkout(mr: MergeRequest, kind: str, tag: str) -> str:
+    wt = f"mr-steward/{slug(mr)}-{mr.iid}-{kind}-{tag}"
+    return f"""At the start of every run, `git fetch origin {mr.source_branch}`. If `git rev-list origin/{mr.source_branch}..HEAD`
+is empty, run `git switch -C {wt} origin/{mr.source_branch}` (never `git reset --hard`). Otherwise keep your commits.
+Publish with a normal `git push origin HEAD:{mr.source_branch}`; never force-push."""
+
+
+def sync_body(mr: MergeRequest, target: str, target_sha: str, why: str, route: Route,
+              original: Card | None, generated: list[dict]) -> str:
+    regen = "\n".join(f"- `{g['glob']}`: `{g['command']}`" for g in generated) or "- none configured"
+    return f"""{SYNC_MARK.format(ref=mr.ref)}
+Sync Nick's merge request {mr.web_url} with `{target}` ({why}).
+
+Follow the **Sync card** procedure in the `mr-steward` skill.
+
+{_worktree(mr, route, "sync")}
+{_checkout(mr, "sync", target_sha[:10])}
+Merge in `origin/{target}` (at `{target_sha}` when this card was made) with the message
+`chore: merge {target} into {mr.source_branch} ({why}; {jira_key(mr) or mr.ref})`.
+Generated files you may regenerate on a conflict (anything else blocks the card):
+- `pnpm-lock.yaml`: take `origin/{target}`'s version, then `pnpm install --lockfile-only`
+{regen}
+
+**Reviewer:** `{route.reviewer}` reviews `git show --remerge-diff <merge sha>` (what the merge changed beyond a
+clean merge) plus any commits after it in `origin/{mr.source_branch}..HEAD`, re-runs the checks, then pushes as the skill says.
+
+{ticket_context(mr, original)}
+"""
+
+
+def ci_body(mr: MergeRequest, pipeline: Pipeline, jobs: list, route: Route, original: Card | None) -> str:
+    where = "the merge train" if pipeline.merge_train else f"head `{mr.sha}`"
+    listed = "\n".join(f"- `{j.name}` ({j.stage}) job {j.id}: {j.web_url}" for j in jobs) or "- (no failed jobs listed)"
+    return f"""{CI_MARK.format(ref=mr.ref)}
+Pipeline {pipeline.id} failed on {where} of Nick's merge request {mr.web_url}
+Pipeline: {pipeline.web_url}
+
+Follow the **CI fix card** procedure in the `mr-steward` skill.
+
+{_worktree(mr, route, "ci")}
+{_checkout(mr, "ci", str(pipeline.id))}
+Failed jobs (read each log with `glab api "projects/{urllib.parse.quote(mr.project, safe='')}/jobs/<id>/trace" | tail -200`):
+{listed}
+
+**Reviewer:** `{route.reviewer}` reviews `origin/{mr.source_branch}..HEAD`, re-runs the checks, then pushes as the skill says.
+
+{ticket_context(mr, original)}
+"""
+
+
+def reviewers_body(mr: MergeRequest, unresolved: list[OwnerRule], added: list[str]) -> str:
+    rows = "\n".join(
+        f"- `{r.pattern}`: {', '.join('@' + u for _, u in r.approvers[:12])}"
+        + (f" (+{len(r.approvers) - 12} more)" if len(r.approvers) > 12 else "")
+        for r in unresolved
+    )
+    return f"""{REVIEWERS_MARK.format(ref=mr.ref)}
+Who should review the code-owner sections of {mr.web_url} that the project team doesn't own?
+
+Already added as reviewers: {', '.join('@' + u for u in added) or 'nobody new'}.
+
+Unowned sections and their eligible code owners:
+{rows}
+
+Nick: add the reviewer on GitLab (or say none is needed), then complete this card. To make the choice
+automatic next time, add the path under `path_reviewers` in nixos-config `modules/shared/mr-steward.nix`.
+No worker runs this card.
 """
 
 
@@ -256,6 +371,9 @@ class Steward:
         self.close_finished_reviews()
         self.announce_ready_reviews()
         self.feedback_rounds()
+        self.stacks()
+        self.pipelines()
+        self.code_owner_reviewers()
         return self.actions
 
     # Reviews of other people's MRs
@@ -352,7 +470,7 @@ class Steward:
             route = self.settings.route(mr)
             cards = self.board.cards(route.board)
             rounds = round_cards(cards, mr.ref)
-            if any(c.is_open for c in rounds):
+            if self._waiting(mr, cards, "feedback round"):
                 continue
             n = max((_marks(c)[2] for c in rounds), default=0) + 1
             original = self._original_card(cards, mr)
@@ -379,3 +497,171 @@ class Steward:
         matches = [c for c in cards if c.title.startswith(f"{key}:") and _marks(c) is None]
         done = [c for c in matches if c.status == "done"]
         return (done or matches or [None])[0]
+
+    # Stacked MRs
+
+    def _mine(self) -> list[MergeRequest]:
+        return [mr for mr in self.forge.my_open_mrs() if mr.ref not in self.settings.ignore]
+
+    def _waiting(self, mr: MergeRequest, cards: list[Card], what: str) -> bool:
+        """True when another card is pushing to this branch; say so if that card is stuck on Nick."""
+        busy = writer_busy(cards, mr.ref)
+        kind = {"sync": "sync", "CI fix": "ci", "feedback round": "round"}[what]
+        if busy is not None and busy.status in ("blocked", "triage") and _marks(busy)[0] != kind:
+            self.actions.append(f"{mr.ref}: {what} waits on {busy.id}, which is {busy.status}")
+        return busy is not None
+
+    def stacks(self) -> None:
+        """Keep each MR's parent as a merge blocker and its branch in step with its target."""
+        for mr in self._mine():
+            parent = None if is_trunk(mr.target_branch) else self.forge.open_mr_for_branch(mr.project, mr.target_branch)
+            if parent is not None and parent.gid and parent.gid not in self.forge.blocker_gids(mr):
+                self._do(f"add {parent.ref} as merge blocker of {mr.ref}",
+                         lambda mr=mr, parent=parent: self.forge.add_blocker(mr, parent.gid))
+            self._sync(mr, parent)
+
+    def _sync(self, mr: MergeRequest, parent: MergeRequest | None) -> None:
+        if is_trunk(mr.target_branch):
+            merged = self._unsynced_merged_parent(mr)
+            if merged is None:
+                return
+            target, why, mark = mr.target_branch, f"its parent {merged.ref} merged", f"parent:{merged.iid}"
+        elif parent is not None:
+            if not self.forge.behind(mr.project, mr.source_branch, mr.target_branch):
+                return
+            target, why, mark = mr.target_branch, f"its parent {parent.ref} has new commits", ""
+        else:
+            merged = self.forge.merged_mr_for_branch(mr.project, mr.target_branch)
+            head = self.forge.branch_head(mr.project, mr.target_branch)
+            if merged is None or (head is not None and head != merged.sha):
+                self.actions.append(f"{mr.ref} targets {mr.target_branch}, which has no open MR; check it by hand")
+                return
+            target, why, mark = merged.target_branch, f"its parent {merged.ref} merged", f"parent:{merged.iid}"
+            self._do(f"retarget {mr.ref} from {mr.target_branch} to {target}", lambda: self.forge.retarget(mr, target))
+            mr = replace(mr, target_branch=target)
+        route = self.settings.route(mr)
+        cards = self.board.cards(route.board)
+        if self._waiting(mr, cards, "sync"):
+            return
+        head = self.forge.branch_head(mr.project, target)
+        if head is None:
+            self.actions.append(f"{mr.ref} targets {target}, which no longer exists; check it by hand")
+            return
+        key = jira_key(mr) or mr.ref.split("/")[-1]
+        new = NewCard(
+            title=f"{key} {mr.ref.split('/')[-1]} sync with {target}",
+            body=sync_body(mr, target, head, why, route, self._original_card(cards, mr),
+                           self.settings.generated.get(mr.project, [])),
+            assignee=route.implementer,
+            # a parent merge is synced once; a parent push once per parent head
+            idempotency_key=f"mr-steward:sync:{mr.ref}:{mark or target + ':' + head}",
+            project=route.project,
+            branch=f"mr-steward/{slug(mr)}-{mr.iid}-sync-{head[:10]}",  # same name the card's checkout uses
+        )
+        self._create(route.board, new, f"create sync card for {mr.ref} with {target} ({why})")
+
+    def _unsynced_merged_parent(self, mr: MergeRequest) -> MergeRequest | None:
+        """A parent that merged into this MR's target and whose landed commit the branch still lacks.
+        Judged on content, so a later push or a hand retarget can't hide or fake it."""
+        old = {m.group(1) or m.group(3) for t in self.forge.threads(mr) for n in t.notes
+               if n.system and (m := RETARGET.search(n.body)) and (m.group(2) or m.group(4)) == mr.target_branch}
+        for branch in sorted(old):
+            merged = self.forge.merged_mr_for_branch(mr.project, branch)
+            if (merged is not None and merged.target_branch == mr.target_branch and merged.landed_sha
+                    and not self.forge.contains(mr.project, mr.source_branch, merged.landed_sha)):
+                return merged
+        return None
+
+    # Pipelines
+
+    def pipelines(self) -> None:
+        """A failed pipeline on the MR head, or in the merge train, gets one CI fix card per commit.
+        Stale and missing pipelines are reported by the standup, not here."""
+        for mr in self._mine():
+            pipeline = self._failed_pipeline(mr)
+            if pipeline is None:
+                continue
+            route = self.settings.route(mr)
+            cards = self.board.cards(route.board)
+            key = f"mr-steward:ci:{mr.ref}:" + (f"train:{pipeline.id}" if pipeline.merge_train else mr.sha)
+            if has_key(cards, key) or self._waiting(mr, cards, "CI fix"):
+                continue
+            jobs = self.forge.failed_jobs(mr.project, pipeline)
+            jira = jira_key(mr) or mr.ref.split("/")[-1]
+            new = NewCard(
+                title=f"{jira} {mr.ref.split('/')[-1]} CI fix: pipeline {pipeline.id}",
+                body=ci_body(mr, pipeline, jobs, route, self._original_card(cards, mr)) + key_mark(key),
+                assignee=route.implementer,
+                idempotency_key=key,
+                project=route.project,
+                branch=f"mr-steward/{slug(mr)}-{mr.iid}-ci-{pipeline.id}",
+            )
+            where = "merge train" if pipeline.merge_train else "head"
+            self._create(route.board, new, f"create CI fix card for {mr.ref} (pipeline {pipeline.id} failed on {where})")
+
+    def _failed_pipeline(self, mr: MergeRequest) -> Pipeline | None:
+        head = self.forge.head_pipeline(mr)
+        if head is not None and head.status == "failed":
+            return head
+        latest = self.forge.latest_pipeline(mr)
+        if (latest is not None and latest.merge_train and latest.status == "failed"
+                and latest.created_at >= self.forge.head_pushed_at(mr)):
+            return latest  # the train ran this head and failed
+        return None
+
+    # Reviewers
+
+    def code_owner_reviewers(self) -> None:
+        """Ask the project team first, then a configured or sole owner; ask Nick about the rest.
+        Anyone ever removed from an MR's reviewers is never added back."""
+        for mr in self._mine():
+            route = self.settings.route(mr)
+            rules = self.forge.owner_rules(mr)
+            current = self.forge.reviewers(mr)
+            have = {u for _, u in current}
+            skip = {self.settings.user, mr.author} | self.forge.removed_reviewers(mr)
+            eligible = [(r, names) for r in rules if (names := {u: i for i, u in r.approvers if u not in skip})]
+            chosen: dict[str, int] = {u: i for i, u in current}
+            team_ids = {u: i for _, names in eligible for u, i in names.items() if u in route.team}
+            for u in route.team:  # the project team first, whenever any section lets them approve
+                if u in team_ids:
+                    chosen.setdefault(u, team_ids[u])
+            unresolved = []
+            for r, names in eligible:
+                if chosen.keys() & names.keys():
+                    continue
+                picks = [u for u in self._configured(r.pattern) if u in names]
+                if not picks and len(names) == 1:
+                    picks = list(names)
+                if picks:
+                    for u in picks:
+                        chosen.setdefault(u, names[u])
+                else:
+                    unresolved.append(OwnerRule(r.pattern, tuple((i, u) for u, i in names.items())))
+            added = [u for u in chosen if u not in have]
+            if added:
+                self._do(f"add reviewers {', '.join(added)} to {mr.ref}",
+                         lambda mr=mr, ch=dict(chosen): self.forge.set_reviewers(mr, list(ch.values())))
+            if unresolved:
+                self._ask_reviewers(mr, route, unresolved, added)
+
+    def _ask_reviewers(self, mr: MergeRequest, route: Route, unresolved: list[OwnerRule], added: list[str]) -> None:
+        patterns = ",".join(sorted(r.pattern for r in unresolved))
+        key = f"mr-steward:reviewers:{mr.ref}:{patterns}"
+        if has_key(self.board.cards(route.board), key):
+            return
+        jira = jira_key(mr) or mr.ref.split("/")[-1]
+        new = NewCard(
+            title=f"{jira} {mr.ref.split('/')[-1]}: who reviews {', '.join(r.pattern for r in unresolved)}?"[:200],
+            body=reviewers_body(mr, unresolved, added) + key_mark(key),
+            assignee=None,  # a question for Nick; no worker
+            idempotency_key=key,
+            blocked=True,
+        )
+        self._create(route.board, new, f"ask Nick who reviews {patterns} on {mr.ref}")
+
+    def _configured(self, pattern: str) -> list[str]:
+        for glob, users in self.settings.path_reviewers.items():
+            if glob == pattern or fnmatch.fnmatch(pattern, glob):
+                return list(users)
+        return []

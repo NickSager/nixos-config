@@ -7,6 +7,7 @@ GitHub adapter would implement the same methods.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import urllib.parse
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ class MergeRequest:
     author: str
     state: str  # opened | merged | closed | locked
     sha: str = ""  # head commit
+    gid: int = 0  # instance-wide id, used by MR dependencies
+    draft: bool = False
+    landed_sha: str = ""  # the commit a merged MR put on its target (squash or merge commit)
 
     @property
     def ref(self) -> str:
@@ -51,12 +55,57 @@ class Thread:
         return human[-1] if human else None
 
 
+@dataclass(frozen=True)
+class Pipeline:
+    id: int
+    status: str  # success | failed | running | pending | canceled | skipped | ...
+    sha: str
+    ref: str
+    web_url: str
+    created_at: float = 0.0
+
+    @property
+    def merge_train(self) -> bool:
+        return self.ref.endswith("/train")
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    name: str
+    stage: str
+    web_url: str
+
+
+@dataclass(frozen=True)
+class OwnerRule:
+    """One code-owner section of an MR's approval state."""
+    pattern: str
+    approvers: tuple[tuple[int, str], ...]  # (user id, username)
+
+
 class Forge(Protocol):
     def my_open_mrs(self) -> list[MergeRequest]: ...
     def mrs_awaiting_my_review(self) -> list[MergeRequest]: ...
     def get_mr(self, project: str, iid: int) -> MergeRequest: ...
     def threads(self, mr: MergeRequest) -> list[Thread]: ...
     def push_times(self, mr: MergeRequest) -> list[float]: ...
+    def head_pushed_at(self, mr: MergeRequest) -> float: ...
+    def branch_head(self, project: str, branch: str) -> str | None: ...
+    def behind(self, project: str, branch: str, target: str) -> int: ...
+    def merged_mr_for_branch(self, project: str, branch: str) -> MergeRequest | None: ...
+    def open_mr_for_branch(self, project: str, branch: str) -> MergeRequest | None: ...
+    def contains(self, project: str, branch: str, sha: str) -> bool: ...
+    def removed_reviewers(self, mr: MergeRequest) -> set[str]: ...
+    def head_pipeline(self, mr: MergeRequest) -> Pipeline | None: ...
+    def latest_pipeline(self, mr: MergeRequest) -> Pipeline | None: ...
+    def failed_jobs(self, project: str, pipeline: Pipeline) -> list[Job]: ...
+    def blocker_gids(self, mr: MergeRequest) -> set[int]: ...
+    def owner_rules(self, mr: MergeRequest) -> list[OwnerRule]: ...
+    def reviewers(self, mr: MergeRequest) -> list[tuple[int, str]]: ...
+    def add_blocker(self, mr: MergeRequest, blocking_gid: int) -> None: ...
+    def set_reviewers(self, mr: MergeRequest, user_ids: list[int]) -> None: ...
+    def retarget(self, mr: MergeRequest, target: str) -> None: ...
 
 
 def _epoch(stamp: str) -> float:
@@ -77,6 +126,9 @@ def _mr(raw: dict) -> MergeRequest:
         author=raw["author"]["username"],
         state=raw["state"],
         sha=raw.get("sha") or "",
+        gid=int(raw.get("id") or 0),
+        draft=bool(raw.get("draft") or raw.get("work_in_progress")),
+        landed_sha=raw.get("squash_commit_sha") or raw.get("merge_commit_sha") or "",
     )
 
 
@@ -88,6 +140,13 @@ def _note(raw: dict) -> Note:
         created_at=_epoch(raw["created_at"]),
         system=bool(raw.get("system")),
     )
+
+
+def _pipeline(p: dict | None) -> Pipeline | None:
+    if not p:
+        return None
+    return Pipeline(int(p["id"]), p["status"], p.get("sha") or "", p.get("ref") or "", p.get("web_url") or "",
+                    _epoch(p["created_at"]) if p.get("created_at") else 0.0)
 
 
 def _concat_json(out: str) -> object:
@@ -104,7 +163,10 @@ def _concat_json(out: str) -> object:
     return [item for doc in docs for item in doc]
 
 
-Runner = Callable[[str], Any]
+REMOVED = "removed review request for"  # GitLab system note, then one or more @names
+MENTION = re.compile(r"@([\w.\-]+)")
+
+Runner = Callable[..., Any]  # run(path, method="GET", fields=[(name, str | list)]) -> parsed JSON
 
 
 class GitLab:
@@ -116,12 +178,17 @@ class GitLab:
 
     @classmethod
     def with_glab(cls, user: str, glab: str) -> "GitLab":
-        def run(path: str) -> object:
-            out = subprocess.run(
-                [glab, "api", "--paginate", path],
-                check=True, capture_output=True, text=True,
-            ).stdout
-            return _concat_json(out)
+        def run(path: str, method: str = "GET", fields: list[tuple[str, str]] | None = None,
+                paginate: bool = True) -> object:
+            if method == "GET":
+                cmd = [glab, "api", *(["--paginate"] if paginate else []), path]
+            else:
+                cmd = [glab, "api", "--method", method, path]
+                for k, v in fields or []:
+                    # A list goes as a JSON array (`-F`); glab sends `-f` values as plain strings.
+                    cmd += ["-F", f"{k}={json.dumps(v)}"] if isinstance(v, list) else ["-f", f"{k}={v}"]
+            out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+            return _concat_json(out) if out.strip() else None
 
         return cls(user, run)
 
@@ -153,3 +220,86 @@ class GitLab:
     def push_times(self, mr: MergeRequest) -> list[float]:
         raw = self._run(f"projects/{self._proj(mr.project)}/merge_requests/{mr.iid}/versions?per_page=100")
         return [_epoch(v["created_at"]) for v in raw]
+
+    # Stacks, pipelines and reviewers
+
+    def _mrp(self, mr: MergeRequest) -> str:
+        return f"projects/{self._proj(mr.project)}/merge_requests/{mr.iid}"
+
+    def head_pushed_at(self, mr: MergeRequest) -> float:
+        """When the current head first appeared. A retarget adds a version with the same head, so skip those."""
+        raw = self._run(f"{self._mrp(mr)}/versions?per_page=100")
+        if not raw:
+            return 0.0
+        head = max(raw, key=lambda v: int(v.get("id") or 0)).get("head_commit_sha")
+        same = [_epoch(v["created_at"]) for v in raw if v.get("head_commit_sha") == head]
+        return min(same)
+
+    def branch_head(self, project: str, branch: str) -> str | None:
+        try:
+            raw = self._run(f"projects/{self._proj(project)}/repository/branches/{urllib.parse.quote(branch, safe='')}")
+        except subprocess.CalledProcessError:
+            return None  # 404: the branch is gone
+        return raw["commit"]["id"]
+
+    def behind(self, project: str, branch: str, target: str) -> int:
+        """Commits on `target` that `branch` doesn't have."""
+        q = urllib.parse.urlencode({"from": branch, "to": target})
+        return len(self._run(f"projects/{self._proj(project)}/repository/compare?{q}")["commits"])
+
+    def merged_mr_for_branch(self, project: str, branch: str) -> MergeRequest | None:
+        q = urllib.parse.urlencode({"source_branch": branch, "state": "merged", "per_page": 1})
+        raw = self._run(f"projects/{self._proj(project)}/merge_requests?{q}", paginate=False)
+        return _mr(raw[0]) if raw else None
+
+    def open_mr_for_branch(self, project: str, branch: str) -> MergeRequest | None:
+        """The open MR (any author) whose source is `branch`: the owner of a stacked MR's target."""
+        q = urllib.parse.urlencode({"source_branch": branch, "state": "opened", "per_page": 1})
+        raw = self._run(f"projects/{self._proj(project)}/merge_requests?{q}", paginate=False)
+        return _mr(raw[0]) if raw else None
+
+    def contains(self, project: str, branch: str, sha: str) -> bool:
+        return self.behind(project, branch, sha) == 0
+
+    def removed_reviewers(self, mr: MergeRequest) -> set[str]:
+        """Usernames someone took off the MR's reviewers; the check never asks them again."""
+        notes = [n.body for t in self.threads(mr) for n in t.notes if n.system]
+        return {u for body in notes if body.startswith(REMOVED) for u in MENTION.findall(body)}
+
+    def head_pipeline(self, mr: MergeRequest) -> Pipeline | None:
+        """GitLab's pipeline for the MR's current head. Merged-results pipelines carry the merge
+        commit's SHA, not the head's, so this is the only reliable 'is the head green' answer."""
+        return _pipeline(self._run(self._mrp(mr)).get("head_pipeline"))
+
+    def latest_pipeline(self, mr: MergeRequest) -> Pipeline | None:
+        """Newest pipeline of any kind for the MR, merge-train pipelines included."""
+        raw = self._run(f"{self._mrp(mr)}/pipelines?per_page=1", paginate=False)
+        return _pipeline(raw[0]) if raw else None
+
+    def failed_jobs(self, project: str, pipeline: Pipeline) -> list[Job]:
+        raw = self._run(f"projects/{self._proj(project)}/pipelines/{pipeline.id}/jobs?scope%5B%5D=failed&per_page=100")
+        return [Job(int(j["id"]), j["name"], j.get("stage") or "", j.get("web_url") or "") for j in raw]
+
+    def blocker_gids(self, mr: MergeRequest) -> set[int]:
+        raw = self._run(f"{self._mrp(mr)}/blocks")
+        return {int(b["blocking_merge_request"]["id"]) for b in raw or []}
+
+    def owner_rules(self, mr: MergeRequest) -> list[OwnerRule]:
+        raw = self._run(f"{self._mrp(mr)}/approval_state")
+        return [
+            OwnerRule(r["name"], tuple((int(u["id"]), u["username"]) for u in r.get("eligible_approvers") or []))
+            for r in raw.get("rules", []) if r.get("rule_type") == "code_owner"
+        ]
+
+    def reviewers(self, mr: MergeRequest) -> list[tuple[int, str]]:
+        raw = self._run(self._mrp(mr))
+        return [(int(u["id"]), u["username"]) for u in raw.get("reviewers") or []]
+
+    def add_blocker(self, mr: MergeRequest, blocking_gid: int) -> None:
+        self._run(f"{self._mrp(mr)}/blocks?blocking_merge_request_id={blocking_gid}", method="POST")
+
+    def set_reviewers(self, mr: MergeRequest, user_ids: list[int]) -> None:
+        self._run(self._mrp(mr), method="PUT", fields=[("reviewer_ids", list(user_ids))])
+
+    def retarget(self, mr: MergeRequest, target: str) -> None:
+        self._run(self._mrp(mr), method="PUT", fields=[("target_branch", target)])

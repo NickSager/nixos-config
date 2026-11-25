@@ -27,12 +27,13 @@ class Card:
 class NewCard:
     title: str
     body: str
-    assignee: str
+    assignee: str | None  # None: nobody works it (a question for Nick)
     idempotency_key: str
     skills: tuple[str, ...] = ("mr-steward",)
     parents: tuple[str, ...] = ()
     project: str | None = None  # Hermes project slug; None means a scratch workspace
     branch: str | None = None
+    blocked: bool = False  # create straight into Blocked: a question for Nick, no worker run
 
 
 class Board(Protocol):
@@ -86,8 +87,9 @@ class HermesBoard:
         self._run(board, "comment", card_id, text)
 
     def create(self, board: str, card: NewCard) -> str:
-        args = ["create", card.title, "--body-file", "-", "--assignee", card.assignee,
-                "--idempotency-key", card.idempotency_key, "--json"]
+        args = ["create", card.title, "--body-file", "-", "--idempotency-key", card.idempotency_key, "--json"]
+        if card.assignee:
+            args += ["--assignee", card.assignee]
         for skill in card.skills:
             args += ["--skill", skill]
         for parent in card.parents:
@@ -98,6 +100,8 @@ class HermesBoard:
                 args += ["--branch", card.branch]
         else:
             args += ["--workspace", "scratch"]
+        if card.blocked:
+            args += ["--initial-status", "blocked"]
         created = json.loads(self._run(board, *args, stdin=card.body))
         self._cache.pop(board, None)
         return created["id"]

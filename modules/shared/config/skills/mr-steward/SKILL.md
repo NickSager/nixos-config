@@ -5,9 +5,11 @@ description: Use when working an mr-steward feedback round or review card.
 
 # MR steward
 
-The hourly `mr-steward` check creates two kinds of Kanban cards from GitLab activity. This skill says how to work them. The card body names which procedure applies, the MR, the branches and the reviewer profile; read it first.
+The hourly `mr-steward` check creates Kanban cards from GitLab activity: feedback rounds, review cards, sync cards, CI fix cards, and reviewer questions. It also makes three GitLab changes itself: it adds a stacked MR's parent as a merge blocker, adds code-owner reviewers (never re-adding someone removed), and moves a child to its merged parent's target when GitLab didn't. Stale or missing pipelines are reported by the standup, not by the check. This skill says how to work them. The card body names which procedure applies, the MR, the branches and the reviewer profile; read it first.
 
-GitLab writes go through `glab` and post under Nick's account. Do not add a bot marker to anything you post. Never approve, merge, rebase, or force-push.
+GitLab writes go through `glab` and post under Nick's account. Do not add a bot marker to anything you post. Never approve, merge an MR, rebase, or force-push.
+
+At most one card that pushes to a given MR branch (round, sync, CI fix) is open at a time; the check waits for it before making the next.
 
 ## Feedback round (cards marked `mr-steward:round`)
 
@@ -51,6 +53,48 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
    - **Record:** make the single Jira comment (or MR note) the card names, listing threads, commit SHA and verdict.
 5. Complete the card with the commit SHA and a one-line outcome per thread.
 
+## Sync card (cards marked `mr-steward:sync`)
+
+Nick's MR is stacked and its target branch moved (the parent got new commits, or the parent merged and the MR now targets `main`). Bring the target in by **merge**, never rebase: squash-on-merge turns the branch into one commit on `main`, so `main` stays one logical commit per ticket in dependency order.
+
+### Implementer
+
+1. Run the checkout commands in the card body. They switch only when you have no commits yet, so a card returned with requested changes keeps its merge. Then `git fetch origin <target>`.
+2. If you have no merge yet: `git merge --no-ff origin/<target>` with the message the card gives (it names the parent MR).
+3. On conflict, resolve only these, then `git add` them:
+   - `pnpm-lock.yaml`: `git checkout origin/<target> -- pnpm-lock.yaml`, then `pnpm install --lockfile-only`.
+   - A path matching the card's generated-files list: `git checkout --theirs -- <path>` to clear the markers, then run its command.
+
+   Anything else: `git merge --abort` and block the card with the conflicting files, the commits on each side that touched them (`git log --oneline origin/<target> -- <file>` and the same for the source), and the question for Nick. Never resolve hand-written code.
+4. Run every check the card names. If one fails, fix it in a separate commit with a test, or block with the failure if the fix isn't obvious.
+5. Post a `kanban_comment` with the merge SHA, the conflicts resolved and how, and the check results; then `kanban_request_review`.
+
+### Reviewer
+
+1. Review the merge with `git show --remerge-diff <merge sha>` (only what the merge changed beyond a clean merge) plus any commits after it in `origin/<source>..HEAD`, and re-run the checks.
+2. On approval: `git fetch origin <source>`; if `origin/<source>` is no longer an ancestor of HEAD, request changes ("branch moved; redo the sync"). Otherwise `git push origin HEAD:<source>` (a normal push; it resets approvals, which is expected, and starts a pipeline when the MR targets `main`).
+3. If the MR now targets `main`, add one MR note: "Parent merged; merged `main` in at <sha>." Complete the card.
+
+## CI fix card (cards marked `mr-steward:ci`)
+
+A pipeline failed on the head of Nick's MR, or in the merge train.
+
+1. Run the checkout commands in the card body. Read each failed job's log (the card gives the command); find the first real error, not the last line.
+2. If the failure is flaky or infrastructure (runner lost, registry timeout, network), do not change code: block the card with the evidence and say "retry the job"; never retry it yourself.
+3. Otherwise reproduce locally with the job's command, fix with a test where possible, commit with the Jira key, and run the checks the card names.
+4. `kanban_request_review`. The reviewer reviews `origin/<source>..HEAD`, re-runs the checks, pushes normally (same moved-branch rule as sync), and completes the card with the pipeline link. A merge-train failure on a change that `main` broke goes to Nick as a block, not a fix.
+
+## Reviewer question (cards marked `mr-steward:reviewers`)
+
+Created blocked for Nick, with no assignee. The check already added the project team (and any configured or sole code owner) as reviewers; the card lists code-owner sections it couldn't settle, with candidates. Nick adds reviewers on GitLab and completes it. If a worker ever picks one up, block it again and change nothing.
+
+## Draft and Jira rules (all cards)
+
+- A stacked MR (one targeting another ticket's branch) is opened as a draft, and its card records the local check results as "local only; CI pending: stacked on `<target>`". The check adds the parent MR as a merge blocker and the reviewers.
+
+- Never mark an MR ready (leave draft) while it targets anything but `main` or `release/*`, or while the latest pipeline on its head isn't `success`.
+- Jira status follows the MR: draft = In Progress; ready with a green pipeline on `main` = Code Review; merged = Done. Don't move a ticket ahead of that.
+
 ## Review card (cards marked `mr-steward:review`)
 
 Someone else's MR, waiting for Nick's review. One card lives for the MR's whole life. The worker is `work-reviewer` (no Kanban review lane).
@@ -77,5 +121,6 @@ The check releases a parked card when the author pushes or replies, and complete
 
 - Approve or merge an MR, or set the reviewer state to approved.
 - Push to someone else's branch.
-- Rebase, force-push, or merge the target branch into an MR branch.
+- Rebase or force-push. Merging a target branch in happens only on a sync card.
+- Create or retry a pipeline; pipelines come only from pushes.
 - Resolve a human's thread when you disagreed with it and changed nothing.

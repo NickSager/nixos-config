@@ -23,9 +23,11 @@ T1 = "2026-11-20T12:00:00.000Z"  # after the park time below
 PARKED = 1795168800.0  # 2026-11-20T11:00:00Z
 
 
-def mr_json(iid, author, branch="feat/TAK-57-api", title="feat: TAK-57 api", state="opened"):
+def mr_json(iid, author, branch="feat/TAK-57-api", title="feat: TAK-57 api", state="opened",
+            target="main", sha="", gid=None):
     return {
-        "iid": iid, "title": title, "source_branch": branch, "target_branch": "main",
+        "id": gid or 1000 + iid, "sha": sha,
+        "iid": iid, "title": title, "source_branch": branch, "target_branch": target,
         "web_url": f"https://gitlab.com/{REPO}/-/merge_requests/{iid}",
         "author": {"username": author}, "state": state,
         "references": {"full": f"{REPO}!{iid}"},
@@ -38,25 +40,81 @@ def note(nid, author, body="please fix", at=T0, system=False, resolvable=True, r
 
 
 class FakeGitLab:
-    """Answers `glab api` paths from a dict, the way `GitLab` calls them."""
+    """Answers `glab api` paths from dicts, the way `GitLab` calls them, and logs every write."""
 
-    def __init__(self, mine=(), reviews=(), discussions=None, versions=None, mrs=None):
+    def __init__(self, mine=(), reviews=(), discussions=None, versions=None, mrs=None, branches=None,
+                 compare=None, merged=None, pipelines=None, jobs=None, blocks=None, approvals=None,
+                 reviewers=None, head=None, others=()):
         self.mine, self.reviews = list(mine), list(reviews)
         self.discussions = discussions or {}
         self.versions = versions or {}
         self.mrs = mrs or {}
+        self.branches = branches or {}  # branch -> head sha; missing means 404
+        self.compare = compare or {}  # (from, to) -> commits behind
+        self.merged = merged or {}  # source branch -> merged MR json
+        self.pipelines = pipelines or {}  # iid -> [pipeline json], newest first
+        self.jobs = jobs or {}  # pipeline id -> [failed job json]
+        self.blocks = blocks or {}  # iid -> [blocking gid]
+        self.approvals = approvals or {}  # iid -> [(pattern, [(id, user)])]
+        self.reviewer_list = reviewers or {}  # iid -> [(id, user)]
+        self.head = head or {}  # iid -> head_pipeline json
+        self.others = list(others)  # open MRs by other authors
+        self.writes = []  # (method, path, fields)
 
-    def __call__(self, path):
+    def __call__(self, path, method="GET", fields=None, paginate=True):
+        import subprocess
+        import urllib.parse
+        if method != "GET":
+            self.writes.append((method, path, list(fields or [])))
+            return None
         if path.startswith("merge_requests?author_username="):
             return self.mine
         if path.startswith("merge_requests?reviewer_username="):
             return self.reviews
+        if "/repository/branches/" in path:
+            name = urllib.parse.unquote(path.split("/repository/branches/")[1])
+            if name not in self.branches:
+                raise subprocess.CalledProcessError(1, "glab", "404 Not Found")
+            return {"commit": {"id": self.branches[name]}}
+        if "/repository/compare?" in path:
+            q = urllib.parse.parse_qs(path.split("?", 1)[1])
+            return {"commits": [{}] * self.compare.get((q["from"][0], q["to"][0]), 0)}
+        if "/merge_requests?source_branch=" in path:
+            q = urllib.parse.parse_qs(path.split("?", 1)[1])
+            branch = q["source_branch"][0]
+            if q["state"][0] == "merged":
+                hit = self.merged.get(branch)
+            else:
+                hit = next((m for m in self.mine + self.others if m["source_branch"] == branch), None)
+            return [hit] if hit else []
+        if "/jobs?" in path:
+            return self.jobs.get(int(path.split("/pipelines/")[1].split("/")[0]), [])
         iid = int(path.split("/merge_requests/")[1].split("/")[0].split("?")[0])
         if "/discussions" in path:
             return self.discussions.get(iid, [])
         if "/versions" in path:
             return self.versions.get(iid, [])
-        return self.mrs[iid]
+        if "/pipelines" in path:
+            return self.pipelines.get(iid, [])[:1]
+        if path.endswith("/blocks"):
+            return [{"blocking_merge_request": {"id": g}} for g in self.blocks.get(iid, [])]
+        if path.endswith("/approval_state"):
+            return {"rules": [{"rule_type": "any_approver", "name": "All Members", "eligible_approvers": []}] + [
+                {"rule_type": "code_owner", "name": pat, "eligible_approvers": [{"id": i, "username": u} for i, u in who]}
+                for pat, who in self.approvals.get(iid, [])]}
+        detail = dict(self.mrs.get(iid) or next((m for m in self.mine + self.reviews if m["iid"] == iid), {}))
+        detail.setdefault("reviewers", [{"id": i, "username": u} for i, u in self.reviewer_list.get(iid, [])])
+        detail.setdefault("head_pipeline", self.head.get(iid))
+        return detail
+
+    def system(self, iid, *bodies):
+        self.discussions.setdefault(iid, []).extend(
+            {"id": f"s{n}", "notes": [note(900 + n, ME, b, at=T1, system=True, resolvable=False)]}
+            for n, b in enumerate(bodies))
+        return self
+
+    def wrote(self, method, fragment=""):
+        return [w for w in self.writes if w[0] == method and fragment in w[1]]
 
 
 @dataclass
@@ -84,7 +142,8 @@ class FakeBoard:
         for c in self.boards.get(board, []):
             if card.idempotency_key in c.body:
                 return c.id
-        cid = self.add(board, card.title, card.body + f"\n<!-- key {card.idempotency_key} -->", "ready")
+        cid = self.add(board, card.title, card.body + f"\n<!-- key {card.idempotency_key} -->",
+                       "blocked" if card.blocked else "ready")
         self.created.append((board, cid, card))
         return cid
 
@@ -118,7 +177,7 @@ class FakeBoard:
 SETTINGS = Settings(
     user=ME,
     default={"board": "default", "implementer": "impl", "reviewer": "rev"},
-    jira_projects={"TAK": {"board": "takeoff"}},
+    jira_projects={"TAK": {"board": "takeoff", "team": ["max", "james"]}},
     repos={REPO: {"takeoff": "takeoff-project"}},
 )
 
@@ -369,6 +428,21 @@ class ReadyNotifications(unittest.TestCase):
 
 
 class Adapter(unittest.TestCase):
+    def test_glab_command_lines_for_writes(self):
+        from unittest import mock
+        seen = []
+
+        def fake(cmd, **kw):
+            seen.append(cmd)
+            return mock.Mock(stdout="")
+        with mock.patch("subprocess.run", fake):
+            gl = GitLab.with_glab(ME, "glab")
+            gl.set_reviewers(mr_obj(), [2, 3])
+            gl.retarget(mr_obj(), "main")
+        self.assertEqual(seen[0], ["glab", "api", "--method", "PUT", "projects/group%2Frepo/merge_requests/1",
+                                   "-F", "reviewer_ids=[2, 3]"])
+        self.assertEqual(seen[1][-2:], ["-f", "target_branch=main"])
+
     def test_paginated_pages_are_joined(self):
         self.assertEqual(_concat_json('[{"a":1}]\n[{"a":2}]'), [{"a": 1}, {"a": 2}])
         self.assertEqual(_concat_json('{"a":1}'), {"a": 1})
@@ -380,6 +454,277 @@ class Adapter(unittest.TestCase):
     def test_jira_key_from_branch_then_title(self):
         gl = GitLab(ME, FakeGitLab(mine=[mr_json(1, ME, branch="x", title="feat: ABC-12 y")]))
         self.assertEqual(jira_key(gl.my_open_mrs()[0]), "ABC-12")
+
+
+# ── Stacks, pipelines, reviewers ────────────────────────────────────────────
+
+P57 = dict(branch="feat/TAK-57-api", title="feat: TAK-57 api")
+C58 = dict(branch="feat/TAK-58-store", title="feat: TAK-58 store", target="feat/TAK-57-api")
+G59 = dict(branch="feat/TAK-59-engine", title="feat: TAK-59 engine", target="feat/TAK-58-store")
+RETARGET_NOTE = "deleted the `feat/TAK-57-api` branch. This merge request now targets the `main` branch"  # real wording
+
+
+def mr_obj():
+    return GitLab(ME, FakeGitLab(mine=[mr_json(1, ME)])).my_open_mrs()[0]
+
+
+def created_of(board, word):
+    return [c for _, _, c in board.created if word in c.title]
+
+
+def no_forbidden_writes(test, gl):
+    for method, path, fields in gl.writes:
+        test.assertNotRegex(path, r"/pipeline(\?|$)|/rebase|/merge$|/approve")
+        test.assertNotIn(("force", "true"), fields)
+
+
+class Stacks(unittest.TestCase):
+    def test_parent_push_syncs_direct_child_only(self):
+        gl = FakeGitLab(
+            mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58), mr_json(3, ME, **G59)],
+            blocks={2: [1001], 3: [1002]},
+            branches={"feat/TAK-57-api": "aaa111", "feat/TAK-58-store": "bbb222"},
+            compare={("feat/TAK-58-store", "feat/TAK-57-api"): 2},
+        )
+        board = FakeBoard()
+        lines = run(gl, board)
+        [card] = created_of(board, "sync")
+        self.assertEqual(card.title, "TAK-58 repo!2 sync with feat/TAK-57-api")
+        self.assertIn("aaa111", card.body)
+        self.assertIn("**Sync card**", card.body)
+        self.assertIn("pnpm-lock.yaml", card.body)
+        self.assertEqual(card.idempotency_key, f"mr-steward:sync:{REPO}!2:feat/TAK-57-api:aaa111")
+        self.assertTrue(any("sync card for group/repo!2" in l for l in lines))
+        self.assertEqual(run(gl, board), [])  # same parent head: no second card
+        no_forbidden_writes(self, gl)
+
+    def test_up_to_date_child_gets_no_card(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)], blocks={2: [1001]},
+                        branches={"feat/TAK-57-api": "aaa111"})
+        board = FakeBoard()
+        self.assertEqual(run(gl, board), [])
+
+    def test_missing_parent_blocker_is_added_once_present_is_left(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)])
+        run(gl, FakeBoard())
+        self.assertEqual(gl.wrote("POST", "/blocks"), [("POST", f"projects/group%2Frepo/merge_requests/2/blocks?blocking_merge_request_id=1001", [])])
+        gl2 = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)], blocks={2: [1001]})
+        run(gl2, FakeBoard())
+        self.assertEqual(gl2.writes, [])
+
+    def test_open_round_holds_the_sync(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)], blocks={2: [1001]},
+                        branches={"feat/TAK-57-api": "aaa111"}, compare={("feat/TAK-58-store", "feat/TAK-57-api"): 1})
+        board = FakeBoard()
+        board.add("takeoff", "TAK-58 repo!2 feedback round 1", f"<!-- mr-steward:round {REPO}!2 n=1 -->", "running")
+        run(gl, board)
+        self.assertEqual(created_of(board, "sync"), [])
+
+    def test_open_sync_holds_a_feedback_round(self):
+        gl = FakeGitLab(mine=[mr_json(2, ME, **C58)], discussions={2: [{"id": "d1", "notes": [note(1, "bob")]}]},
+                        merged={}, branches={"feat/TAK-57-api": "aaa111"})
+        board = FakeBoard()
+        board.add("takeoff", "TAK-58 repo!2 sync", f"<!-- mr-steward:sync {REPO}!2 -->", "running")
+        run(gl, board)
+        self.assertEqual(board.created, [])
+
+    def _merged_child(self, behind=40, merged=None):
+        p57 = {**mr_json(1, ME, state="merged", **P57), "squash_commit_sha": "sq57"}
+        gl = FakeGitLab(mine=[mr_json(2, ME, branch="feat/TAK-58-store", title="feat: TAK-58 store")],
+                        merged={"feat/TAK-57-api": p57} if merged is None else merged,
+                        branches={"main": "m999"}, compare={("feat/TAK-58-store", "sq57"): behind})
+        return gl.system(2, RETARGET_NOTE)
+
+    def test_retargeted_child_syncs_with_main_once(self):
+        gl, board = self._merged_child(), FakeBoard()
+        run(gl, board)
+        [card] = created_of(board, "sync")
+        self.assertIn("its parent group/repo!1 merged", card.body)
+        self.assertEqual(card.idempotency_key, f"mr-steward:sync:{REPO}!2:parent:1")
+        board.complete("takeoff", board.created[0][1], "done")
+        gl.branches["main"] = "m1000"  # main moves on; the same parent merge is not synced again
+        run(gl, board)
+        self.assertEqual(len(created_of(board, "sync")), 1)
+
+    def test_synced_child_is_left_alone_even_with_later_pushes(self):
+        gl, board = self._merged_child(behind=0), FakeBoard()
+        self.assertEqual(created_of(board, "sync"), [])
+        self.assertEqual(run(gl, board), [])
+
+    def test_later_push_does_not_hide_an_unsynced_parent(self):
+        gl = self._merged_child()
+        gl.versions[2] = [{"id": 9, "created_at": "2026-11-21T00:00:00.000Z", "head_commit_sha": "new"}]
+        board = FakeBoard()
+        run(gl, board)
+        self.assertEqual(len(created_of(board, "sync")), 1)
+
+    def test_hand_retarget_without_a_merged_parent_is_not_synced(self):
+        gl = FakeGitLab(mine=[mr_json(2, ME, branch="feat/TAK-58-store", title="feat: TAK-58 store")],
+                        branches={"main": "m1"}, compare={("feat/TAK-58-store", "main"): 300})
+        gl.system(2, "changed target branch from `release/release-1.2` to `main`")
+        self.assertEqual(run(gl, FakeBoard()), [])
+
+    def test_trunk_mr_is_not_synced_just_because_main_moved(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57)], branches={"main": "m1"}, compare={("feat/TAK-57-api", "main"): 300})
+        self.assertEqual(run(gl, FakeBoard()), [])
+
+    def test_parent_merged_without_retarget_is_retargeted_and_synced(self):
+        gl = FakeGitLab(mine=[mr_json(2, ME, **C58)],
+                        merged={"feat/TAK-57-api": mr_json(1, ME, state="merged", sha="aaa111", **P57)},
+                        branches={"feat/TAK-57-api": "aaa111", "main": "m1"})
+        board = FakeBoard()
+        lines = run(gl, board)
+        self.assertEqual(gl.wrote("PUT"), [("PUT", "projects/group%2Frepo/merge_requests/2", [("target_branch", "main")])])
+        [card] = created_of(board, "sync")
+        self.assertIn("with main", card.title)
+        self.assertTrue(any("retarget group/repo!2" in l for l in lines))
+
+    def test_reused_branch_name_is_not_retargeted(self):
+        old = mr_json(1, ME, state="merged", sha="ancient", **P57)
+        gl = FakeGitLab(mine=[mr_json(2, ME, **C58)], merged={"feat/TAK-57-api": old},
+                        branches={"feat/TAK-57-api": "fresh", "main": "m1"})
+        board = FakeBoard()
+        [line] = run(gl, board)
+        self.assertIn("check it by hand", line)
+        self.assertEqual(gl.writes, [])
+        self.assertEqual(board.created, [])
+
+    def test_someone_elses_parent_is_a_blocker_not_a_merged_branch(self):
+        theirs = mr_json(1, "bob", gid=777, **P57)
+        gl = FakeGitLab(mine=[mr_json(2, ME, **C58)], others=[theirs],
+                        merged={"feat/TAK-57-api": mr_json(9, "bob", state="merged", **P57)},
+                        branches={"feat/TAK-57-api": "a"})
+        run(gl, FakeBoard())
+        self.assertEqual([w[1] for w in gl.writes], [f"projects/group%2Frepo/merge_requests/2/blocks?blocking_merge_request_id=777"])
+
+    def test_blocked_writer_is_reported(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)], blocks={2: [1001]},
+                        branches={"feat/TAK-57-api": "a"}, compare={("feat/TAK-58-store", "feat/TAK-57-api"): 1})
+        board = FakeBoard()
+        cid = board.add("takeoff", "TAK-58 round", f"<!-- mr-steward:round {REPO}!2 n=1 -->", "blocked")
+        lines = run(gl, board)
+        self.assertIn(f"group/repo!2: sync waits on {cid}, which is blocked", lines)
+
+    def test_dry_run_writes_nothing(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)],
+                        merged={}, branches={"feat/TAK-57-api": "a"}, compare={("feat/TAK-58-store", "feat/TAK-57-api"): 1})
+        board = FakeBoard()
+        lines = Steward(SETTINGS, GitLab(ME, gl), board, dry_run=True).run()
+        self.assertEqual(gl.writes, [])
+        self.assertEqual(board.created, [])
+        self.assertTrue(all(l.startswith("would ") for l in lines), lines)
+
+
+def pipe(pid, status, sha="merge-result", ref="refs/merge-requests/1/merge", at=T1):
+    return {"id": pid, "status": status, "sha": sha, "ref": ref, "web_url": f"https://ci/{pid}", "created_at": at}
+
+
+class Pipelines(unittest.TestCase):
+    def _run(self, head=None, latest=(), board=None, pushed=T0):
+        gl = FakeGitLab(mine=[mr_json(1, ME, sha="h1", **P57)], head={1: head}, pipelines={1: list(latest)},
+                        versions={1: [{"created_at": pushed, "head_commit_sha": "h1"}]},
+                        jobs={7: [{"id": 70, "name": "lint", "stage": "test", "web_url": "https://ci/j70"}]})
+        board = board or FakeBoard()
+        return run(gl, board), board, gl
+
+    def test_failed_head_pipeline_creates_one_ci_card_despite_merge_result_sha(self):
+        lines, board, gl = self._run(head=pipe(7, "failed"))
+        [card] = created_of(board, "CI fix")
+        self.assertIn("lint", card.body)
+        self.assertIn("**CI fix card**", card.body)
+        self.assertIn("pipeline 7 failed on head", lines[0])
+        _, board, _ = self._run(head=pipe(7, "failed"), board=board)
+        self.assertEqual(len(created_of(board, "CI fix")), 1)
+        no_forbidden_writes(self, gl)
+
+    def test_quiet_states(self):
+        for head in (pipe(7, "success"), pipe(7, "running"), None):
+            _, board, _ = self._run(head=head)
+            self.assertEqual(created_of(board, "CI fix"), [], head)
+
+    def test_merge_train_failure_after_the_head_push_counts(self):
+        train = pipe(7, "failed", ref="refs/merge-requests/1/train")
+        _, board, _ = self._run(head=pipe(6, "success"), latest=[train])
+        [card] = created_of(board, "CI fix")
+        self.assertIn("merge train", card.body)
+
+    def test_merge_train_failure_before_the_head_push_is_old_news(self):
+        train = pipe(7, "failed", ref="refs/merge-requests/1/train", at=T0)
+        _, board, _ = self._run(head=None, latest=[train], pushed=T1)
+        self.assertEqual(created_of(board, "CI fix"), [])
+
+    def test_busy_branch_waits(self):
+        board = FakeBoard()
+        board.add("takeoff", "round", f"<!-- mr-steward:round {REPO}!1 n=1 -->", "running")
+        _, board, _ = self._run(head=pipe(7, "failed"), board=board)
+        self.assertEqual(created_of(board, "CI fix"), [])
+
+
+TAKEOFF = ("/features/takeoff-feature/", [(1, ME), (2, "max"), (3, "james"), (4, "bill")])
+
+
+class Reviewers(unittest.TestCase):
+    def _run(self, rules, current=(), settings=SETTINGS):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57)], approvals={1: rules},
+                        reviewers={1: list(current)}, mrs={1: mr_json(1, ME, **P57)})
+        board = FakeBoard()
+        lines = Steward(settings, GitLab(ME, gl), board).run()
+        return lines, board, gl
+
+    def test_team_covers_everything(self):
+        lines, board, gl = self._run([TAKEOFF, ("/platform/**/*takeoff*/", [(2, "max"), (9, "zed")])])
+        [(_, _, fields)] = gl.wrote("PUT")
+        self.assertEqual(sorted(fields[0][1]), [2, 3])
+        self.assertEqual(board.created, [])
+
+    def test_existing_reviewers_kept_and_nothing_written_when_covered(self):
+        lines, board, gl = self._run([TAKEOFF], current=[(2, "max"), (3, "james")])
+        self.assertEqual(gl.writes, [])
+
+    def test_sole_owner_is_added(self):
+        _, board, gl = self._run([TAKEOFF, ("/features/x/", [(7, "solo"), (1, ME)])])
+        [(_, _, fields)] = gl.wrote("PUT")
+        self.assertIn(7, fields[0][1])
+        self.assertEqual(board.created, [])
+
+    def test_configured_path_reviewer_is_used(self):
+        settings = Settings(**{**SETTINGS.__dict__, "path_reviewers": {"/features/gateway-feature/": ["gw"]}})
+        _, board, gl = self._run([TAKEOFF, ("/features/gateway-feature/", [(8, "gw"), (9, "other")])], settings=settings)
+        [(_, _, fields)] = gl.wrote("PUT")
+        self.assertIn(8, fields[0][1])
+        self.assertEqual(board.created, [])
+
+    def test_ambiguous_section_adds_known_and_asks_nick_once(self):
+        rules = [TAKEOFF, ("/features/gateway-feature/", [(8, "gw1"), (9, "gw2"), (1, ME)])]
+        lines, board, gl = self._run(rules)
+        [(_, _, fields)] = gl.wrote("PUT")
+        self.assertEqual(sorted(fields[0][1]), [2, 3])
+        [(_, cid, card)] = board.created
+        self.assertTrue(card.blocked)
+        self.assertEqual(board.status("takeoff", cid), "blocked")
+        self.assertIn("@gw1", card.body)
+        self.assertNotIn(f"@{ME}", card.body)
+        gl2 = FakeGitLab(mine=[mr_json(1, ME, **P57)], approvals={1: rules}, reviewers={1: [(2, "max"), (3, "james")]},
+                         mrs={1: mr_json(1, ME, **P57)})
+        board.complete("takeoff", cid, "answered")
+        Steward(SETTINGS, GitLab(ME, gl2), board).run()
+        self.assertEqual(len(board.created), 1)
+
+    def test_reviewer_someone_removed_is_not_added_back(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57)], approvals={1: [TAKEOFF]}, reviewers={1: [(3, "james")]})
+        gl.system(1, "removed review request for @max")
+        Steward(SETTINGS, GitLab(ME, gl), FakeBoard()).run()
+        self.assertEqual(gl.writes, [])
+
+    def test_question_card_has_no_worker(self):
+        _, board, _ = self._run([TAKEOFF, ("/features/gateway-feature/", [(8, "gw1"), (9, "gw2")])])
+        [(_, _, card)] = board.created
+        self.assertIsNone(card.assignee)
+
+    def test_nick_and_empty_sections_are_skipped(self):
+        _, board, gl = self._run([("/features/takeoff-feature/", [(1, ME)]), ("/pnpm-lock.yaml", [])])
+        self.assertEqual(gl.writes, [])
+        self.assertEqual(board.created, [])
 
 
 if __name__ == "__main__":
