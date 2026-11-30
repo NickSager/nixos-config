@@ -220,7 +220,7 @@ Note IDs only grow, so a note by Nick's account with an ID above `{newest}` was 
 At the start of every run, `git fetch origin {mr.source_branch}`. If `git rev-list origin/{mr.source_branch}..HEAD`
 is empty (first run, or a retry before any commit), run `git switch -C mr-steward/{slug(mr)}-{mr.iid}-n{newest} origin/{mr.source_branch}`
 (never `git reset --hard`: Nick's approval rules block it). Otherwise you
-already have round commits: keep them, never reset. Publish with `git push origin HEAD:{mr.source_branch}`;
+already have round commits: keep them, never reset. Publish with `git push origin "$(git branch --show-current)":{mr.source_branch}`;
 never force-push and never merge another branch in."""
     context = ticket_context(mr, original)
     record = (f"comment once on `{key}` in Jira with the threads, commit SHA and verdict"
@@ -275,7 +275,7 @@ def _checkout(mr: MergeRequest, kind: str, tag: str) -> str:
     wt = f"mr-steward/{slug(mr)}-{mr.iid}-{kind}-{tag}"
     return f"""At the start of every run, `git fetch origin {mr.source_branch}`. If `git rev-list origin/{mr.source_branch}..HEAD`
 is empty, run `git switch -C {wt} origin/{mr.source_branch}` (never `git reset --hard`). Otherwise keep your commits.
-Publish with a normal `git push origin HEAD:{mr.source_branch}`; never force-push."""
+Publish with a normal `git push origin "$(git branch --show-current)":{mr.source_branch}`; never force-push."""
 
 
 def sync_body(mr: MergeRequest, target: str, target_sha: str, why: str, route: Route,

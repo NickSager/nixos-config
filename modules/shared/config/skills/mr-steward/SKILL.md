@@ -72,7 +72,7 @@ Nick's MR is stacked and its target branch moved (the parent got new commits, or
 ### Reviewer
 
 1. Review the merge with `git show --remerge-diff <merge sha>` (only what the merge changed beyond a clean merge) plus any commits after it in `origin/<source>..HEAD`, and re-run the checks.
-2. On approval: `git fetch origin <source>`; if `origin/<source>` is no longer an ancestor of HEAD, request changes ("branch moved; redo the sync"). Otherwise `git push origin HEAD:<source>` (a normal push; it resets approvals, which is expected, and starts a pipeline when the MR targets `main`).
+2. On approval: `git fetch origin <source>`; if `origin/<source>` is no longer an ancestor of HEAD, request changes ("branch moved; redo the sync"). Otherwise `git push origin "$(git branch --show-current)":<source>` (a normal push; it resets approvals, which is expected, and starts a pipeline when the MR targets `main`).
 3. If the MR now targets `main`, add one MR note: "Parent merged; merged `main` in at <sha>." Complete the card.
 
 ## CI fix card (cards marked `mr-steward:ci`)
