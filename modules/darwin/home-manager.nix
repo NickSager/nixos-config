@@ -17,6 +17,9 @@ let
 in
 {
 
+  environment.etc."hermes/config.yaml".source =
+    "${import ../shared/hermes-managed-policy.nix { inherit lib pkgs; }}/config.yaml";
+
   # It me
   system.primaryUser = user;
   users.users.${user} = {
