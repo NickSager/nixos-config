@@ -23,6 +23,7 @@ let
     { name = "comment-sicko"; source = ./config/skills/comment-sicko; }
     { name = "tuicr"; source = ./config/skills/tuicr; }
     { name = "report-writing"; source = ./config/skills/report-writing; }
+    { name = "readme-writing"; source = ./config/skills/readme-writing; }
   ];
   hermesRepoSkills = [
     { name = "code-review-tuicr"; source = ./config/skills/code-review-tuicr; }
