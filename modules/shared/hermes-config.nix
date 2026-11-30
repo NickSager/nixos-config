@@ -1,6 +1,13 @@
 { config, lib, pkgs, ... }:
 
 {
+  # Hermes reads the policy from /etc/hermes (modules/darwin/home-manager.nix). This old
+  # location stays as a copy because HERMES_MANAGED_DIR, once set, outlives a switch: a
+  # tmux server or Herdr keeps it with __HM_SESS_VARS_SOURCED=1, so its new shells never
+  # re-read the session variables, and Hermes ignores the policy when that folder is missing.
+  home.file.".config/hermes/managed".source =
+    import ./hermes-managed-policy.nix { inherit lib pkgs; };
+
   home.file.".hermes/plugins/delegation-tiering".source = ./config/hermes-plugins/delegation-tiering;
 
   # Every Hermes profile shares the default profile's skills and MCP logins
