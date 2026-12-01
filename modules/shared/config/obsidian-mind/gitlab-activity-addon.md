@@ -1,6 +1,10 @@
 
 ## Nix-managed GitLab activity and reviews
 
+Every Jira key and MR reference in the standup carries a short description in
+parentheses, every time, including keys in lists, tables and dead-link lists,
+such as "TAK-98 (authorization-service grant, Won't Do)".
+
 Every standup includes a **GitLab Activity and Reviews** section. Nick reads it
 here instead of being notified, so cover it even when nothing happened, and say
 so plainly ("no human review came in overnight").
@@ -17,8 +21,9 @@ on the previous working day (Friday for a Monday standup).
    fixed and resolved, which threads are still open, bot failures, pipeline
    state, approvals given and still needed, and draft status.
    Report the pipeline as one of: `success`, `failed` (name the failed jobs),
-   `running`, `stale` (latest pipeline SHA is not the MR head SHA), or
-   `none`. `none` is never green. If the MR targets a branch other than
+   `running`, `stale` (the latest pipeline was created before the head commit
+   was pushed; merged-results pipelines run on a merge commit, so a SHA
+   mismatch alone is not stale), or `none`. `none` is never green. If the MR targets a branch other than
    `main` or `release/*`, say "no CI: stacked on <target>", because the repo's
    `workflow:rules` only run merge request pipelines into `main` and
    `release/*`. If it targets `main` and still has no pipeline, flag it.
