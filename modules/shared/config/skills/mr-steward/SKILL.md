@@ -29,6 +29,8 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
    - **Nit:** fix it if trivial, otherwise draft a reply that defers it with a reason.
    - **Cross-MR merge-order note:** confirm it against the other MR's diff; draft an acknowledgement.
    - **Needs a design or scope decision:** stop. Block the card with the question, the options and your recommendation. Nick answers on the card.
+   - **Summaries and status notes** (a reviewer's "LGTM with a few comments" overview, a bot's coverage note, an "approval-held note withdrawn" notice, a bot failure notice): reply if a reply adds anything, then resolve=yes. They are never findings, and left open they only clutter the MR before merge.
+   - **Suggestions you decline** (an optional idea, not a defect): reply with the reason and resolve=yes. Leave a decline open (resolve=no) only when the reviewer marked it blocking or it disputes a defect they reported; the reviewer then closes it.
    - **Automated review bot thread** (author matches `project_<id>_bot…` or the body has a `droid-review` marker): treat the same, except that a concern you can prove wrong from the code gets a reply and is resolved, because no one will come back to it.
 5. Commit with conventional-commit messages that include the Jira key. Run every check the card names. For each fix, name the test that fails without it. Do not push.
 6. Post the **reply plan** as one `kanban_comment`, in full on every pass (after changes are requested too):
@@ -49,7 +51,7 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
 4. On approval, publish in the order the card gives. Each step is safe to repeat:
    - **Push:** `git fetch origin <source>`, then skip the push if `git merge-base --is-ancestor HEAD origin/<source>` succeeds. If the push is rejected because the branch moved, `git fetch`, `git merge origin/<source>` (never rebase), re-run the checks, and push once more. If it fails again, request changes with the error.
    - **Replies:** for each thread, first GET the discussion. Skip it if it already has a note by Nick's account with an ID above the round base note ID in the card. Otherwise post the plan's text exactly: `glab api --method POST "projects/<url-encoded project>/merge_requests/<iid>/discussions/<id>/notes" -f body=...`. For general (unresolvable) comments, reply the same way in their discussion.
-   - **Resolve:** resolve each thread marked resolve=yes: `glab api --method PUT ".../discussions/<id>" -F resolved=true`. Leave disputed human threads open.
+   - **Resolve:** resolve each thread marked resolve=yes: `glab api --method PUT ".../discussions/<id>" -F resolved=true`. Leave open only threads marked resolve=no: a disputed defect or blocking thread, or one waiting on later work.
    - **Record:** make the single Jira comment (or MR note) the card names, listing threads, commit SHA and verdict.
 5. Complete the card with the commit SHA and a one-line outcome per thread.
 
@@ -123,4 +125,4 @@ The check releases a parked card when the author pushes or replies, and complete
 - Push to someone else's branch.
 - Rebase or force-push. Merging a target branch in happens only on a sync card.
 - Create or retry a pipeline; pipelines come only from pushes.
-- Resolve a human's thread when you disagreed with it and changed nothing.
+- Resolve a human's blocking thread, or one disputing a defect, when you disagreed with it and changed nothing.
