@@ -31,6 +31,8 @@ let
   settings = {
     gitlab_user = "NSag8862";
     glab = "${pkgs.glab}/bin/glab";
+    # Removes finished cards' `mr-steward/*` branches and worktrees.
+    git = "${pkgs.git}/bin/git";
     # Posts the "MR ready for your review" notification; clicking it opens the MR.
     # macOS blocks it until it is allowed under System Settings > Notifications;
     # until then the check falls back to AppleScript's notification.
@@ -57,7 +59,7 @@ let
   settingsFile = pkgs.writeText "mr-steward-settings.json" (builtins.toJSON settings);
 
   # The tests run as part of the build; a failing test fails the switch.
-  package = pkgs.runCommand "mr-steward" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+  package = pkgs.runCommand "mr-steward" { nativeBuildInputs = [ pkgs.python3 pkgs.git ]; } ''
     cp -R ${./config/mr-steward} src
     chmod -R u+w src
     (cd src && python3 -m unittest discover -s tests)

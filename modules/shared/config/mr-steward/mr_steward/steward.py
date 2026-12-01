@@ -10,11 +10,14 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .board import Board, Card, NewCard
+from .branches import REVIEW_REF, LocalBranch, Repo, decide, owner
 from .forge import Forge, MergeRequest, OwnerRule, Pipeline, Thread
 from .notify import Notifier
 
@@ -38,6 +41,7 @@ class Settings:
     user: str
     default: dict
     glab: str = "glab"
+    git: str = "git"
     jira_projects: dict = field(default_factory=dict)
     repos: dict = field(default_factory=dict)  # repo path -> {board: hermes project slug}
     ignore: frozenset = frozenset()  # MR refs ("group/repo!123") the check leaves alone
@@ -53,6 +57,7 @@ class Settings:
         return cls(
             user=raw["gitlab_user"],
             glab=raw.get("glab", "glab"),
+            git=raw.get("git", "git"),
             default=raw["default"],
             jira_projects=raw.get("jira_projects", {}),
             repos=raw.get("repos", {}),
@@ -74,8 +79,12 @@ class Settings:
         return list(dict.fromkeys(names))
 
 
+def repo_slug(project: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", project.split("/")[-1].lower()).strip("-")
+
+
 def slug(mr: MergeRequest) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", mr.project.split("/")[-1].lower()).strip("-")
+    return repo_slug(mr.project)
 
 
 def jira_key(mr: MergeRequest) -> str | None:
@@ -341,6 +350,10 @@ No worker runs this card.
 """
 
 
+def _real(path: str) -> str:
+    return str(Path(path).expanduser().resolve())
+
+
 # ── The pass ────────────────────────────────────────────────────────────────
 
 
@@ -352,6 +365,9 @@ class Steward:
     notifier: Notifier | None = None
     dry_run: bool = False
     actions: list[str] = field(default_factory=list)
+    # Opens the git repo a card workspace belongs to; None turns branch removal off.
+    repo_at: Callable[[str], Repo | None] | None = None
+    bundle_dir: Path | None = None
 
     def _do(self, message: str, effect) -> object:
         self.actions.append(("would " if self.dry_run else "") + message)
@@ -374,6 +390,7 @@ class Steward:
         self.stacks()
         self.pipelines()
         self.code_owner_reviewers()
+        self.finished_branches()
         return self.actions
 
     # Reviews of other people's MRs
@@ -665,3 +682,73 @@ class Steward:
             if glob == pattern or fnmatch.fnmatch(pattern, glob):
                 return list(users)
         return []
+
+    # Branches and worktrees of finished cards
+
+    def finished_branches(self) -> None:
+        """Remove `mr-steward/*` branches (and their worktrees) that no open card needs.
+
+        Runs last, against a fresh read of every board, so a card created earlier in
+        this pass, or by anyone since the pass began, counts as live.
+        """
+        if self.repo_at is None:
+            return
+        self.board.refresh()
+        cards = [c for b in self.settings.boards() for c in self.board.cards(b)]
+        live_branches = {c.branch for c in cards if c.is_open and c.branch}
+        live_dirs = {_real(c.workspace) for c in cards if c.is_open and c.workspace}
+        live_reviews = {int(mk[1].rsplit("!", 1)[1]) for c in cards
+                        if c.is_open and (mk := _marks(c)) and mk[0] == "review"}
+        repos: dict[str, Repo] = {}
+        for workspace in sorted({c.workspace for c in cards if c.workspace}):
+            if (repo := self.repo_at(workspace)) is not None:
+                repos.setdefault(repo.root, repo)
+        for repo in repos.values():
+            for branch in repo.branches():
+                live = branch.name in live_branches or (branch.worktree is not None
+                                                        and _real(branch.worktree) in live_dirs)
+                self._finish_branch(repo, branch, live)
+            for ref in repo.review_refs():
+                m = REVIEW_REF.match(ref)
+                if m and int(m["iid"]) not in live_reviews:
+                    self._do(f"delete {ref} (no open review card)", lambda r=repo, ref=ref: r.delete_ref(ref))
+
+    def _finish_branch(self, repo: Repo, branch: LocalBranch, live: bool) -> None:
+        who = owner(branch.name)
+        if live or branch.in_main_checkout:
+            verdict = decide(branch, who, live, False, 0, None, None)
+        else:
+            dirty = branch.worktree is not None and repo.is_dirty(branch.worktree)
+            unpushed = 0 if dirty else repo.unpushed(branch.name)
+            mr = self._branch_mr(who) if unpushed and who and not who.review else None
+            unlanded = repo.unlanded(branch.name, mr.source_branch) if mr else None
+            verdict = decide(branch, who, False, dirty, unpushed, unlanded, mr.state if mr else None)
+        if not verdict.remove:
+            return
+        if self.dry_run:
+            self.actions.append(f"would remove {branch.name}: {verdict.why}")
+            return
+        if verdict.bundle:
+            if self.bundle_dir is None:
+                return
+            dest = self.bundle_dir / f"{branch.name.replace('/', '_')}-{int(time.time())}.bundle"
+            if not repo.bundle(branch.name, dest):
+                self.actions.append(f"kept {branch.name}: could not save its commits to {dest}")
+                return
+        if branch.worktree is not None and not repo.remove_worktree(branch.worktree):
+            self.actions.append(f"kept {branch.name}: git refused to remove {branch.worktree}")
+            return
+        if repo.delete_branch(branch.name):
+            self.actions.append(f"removed {branch.name}: {verdict.why}")
+        else:
+            self.actions.append(f"could not delete {branch.name}")
+
+    def _branch_mr(self, who) -> MergeRequest | None:
+        """The MR a work branch was made for, from the repo slug and iid in its name."""
+        projects = [p for p in self.settings.repos if repo_slug(p) == who.slug]
+        if len(projects) != 1:
+            return None
+        try:
+            return self.forge.get_mr(projects[0], who.iid)
+        except Exception:  # an unreachable GitLab keeps the branch
+            return None

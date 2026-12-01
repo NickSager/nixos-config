@@ -7,7 +7,7 @@ board holds afterwards.
 
 import sys
 import unittest
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -126,11 +126,14 @@ class FakeBoard:
     created: list = field(default_factory=list)
     _n: int = 0
 
-    def add(self, board, title, body, status):
+    def add(self, board, title, body, status, branch=None, workspace=None):
         self._n += 1
         cid = f"t_{self._n}"
-        self.boards.setdefault(board, []).append(Card(cid, title, body, status))
+        self.boards.setdefault(board, []).append(Card(cid, title, body, status, branch, workspace))
         return cid
+
+    def refresh(self):
+        pass
 
     def cards(self, board):
         return list(self.boards.get(board, []))
@@ -148,7 +151,7 @@ class FakeBoard:
         return cid
 
     def _set(self, board, card_id, status):
-        self.boards[board] = [Card(c.id, c.title, c.body, status) if c.id == card_id else c
+        self.boards[board] = [replace(c, status=status) if c.id == card_id else c
                               for c in self.boards[board]]
 
     def unblock(self, board, card_id, reason):

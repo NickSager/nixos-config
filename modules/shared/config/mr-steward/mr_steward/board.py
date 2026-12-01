@@ -17,6 +17,8 @@ class Card:
     title: str
     body: str
     status: str
+    branch: str | None = None  # the branch Hermes created the card's worktree on
+    workspace: str | None = None  # the folder the card's worker runs in
 
     @property
     def is_open(self) -> bool:
@@ -45,6 +47,7 @@ class Board(Protocol):
     def last_block(self, board: str, card_id: str) -> tuple[float, str] | None: ...
     def last_comment_at(self, board: str, card_id: str, prefix: str) -> float | None: ...
     def comment(self, board: str, card_id: str, text: str) -> None: ...
+    def refresh(self) -> None: ...
 
 
 @dataclass
@@ -61,7 +64,8 @@ class HermesBoard:
     def cards(self, board: str) -> list[Card]:
         if board not in self._cache:
             raw = json.loads(self._run(board, "list", "--archived", "--json"))
-            self._cache[board] = [Card(t["id"], t["title"], t.get("body") or "", t["status"]) for t in raw]
+            self._cache[board] = [Card(t["id"], t["title"], t.get("body") or "", t["status"],
+                                       t.get("branch_name"), t.get("workspace_path")) for t in raw]
         return self._cache[board]
 
     def _show(self, board: str, card_id: str) -> dict:
@@ -85,6 +89,9 @@ class HermesBoard:
 
     def comment(self, board: str, card_id: str, text: str) -> None:
         self._run(board, "comment", card_id, text)
+
+    def refresh(self) -> None:
+        self._cache.clear()
 
     def create(self, board: str, card: NewCard) -> str:
         args = ["create", card.title, "--body-file", "-", "--idempotency-key", card.idempotency_key, "--json"]

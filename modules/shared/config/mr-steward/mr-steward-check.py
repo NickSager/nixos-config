@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from mr_steward.board import HermesBoard  # noqa: E402
+from mr_steward.branches import GitRepo  # noqa: E402
 from mr_steward.forge import GitLab  # noqa: E402
 from mr_steward.notify import MacNotifier  # noqa: E402
 from mr_steward.steward import Settings, Steward  # noqa: E402
@@ -30,7 +31,9 @@ def main() -> int:
     hermes = shutil.which("hermes") or os.path.expanduser("~/.hermes/hermes-agent/.hermes/bin/hermes")
 
     steward = Steward(settings, GitLab.with_glab(settings.user, settings.glab), HermesBoard(hermes),
-                      notifier=MacNotifier(settings.terminal_notifier), dry_run=args.dry_run)
+                      notifier=MacNotifier(settings.terminal_notifier), dry_run=args.dry_run,
+                      repo_at=lambda path: GitRepo.containing(path, settings.git),
+                      bundle_dir=Path.home() / ".hermes" / "mr-steward" / "bundles")
     for line in steward.run():
         print(line)
     return 0
