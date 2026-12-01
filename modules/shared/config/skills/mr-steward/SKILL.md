@@ -45,7 +45,8 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
 
 ### Reviewer
 
-1. Review `origin/<source>..HEAD` with `code-review` against the repo standards and the Jira ticket, and re-run the checks the card names yourself.
+1. Review `origin/<source>..HEAD` with `code-review` against the repo standards and the Jira ticket, and re-run the checks the card names yourself. Then run `gitlab-mr-review-local` on the same range: it is the review team that posts on the MR after a push, so its findings here are the next round's comments. Any real finding from either review means request changes. Loop locally as many times as needed; every push resets approvals and starts another reviewer pass, so a round publishes once, only after both reviews are clean.
+   Also check the MR description still matches the change (rollback, testing, scope); fix it with `glab api -X PUT .../merge_requests/<iid> -f description=...` at publish, which resets nothing.
 2. Read the latest `mr-steward reply plan` comment on the card. Judge each reply: is it accurate, does it answer the comment, is the resolve decision right?
 3. If anything falls short, request changes with specifics. The card returns to the implementer, whose commits are kept.
 4. On approval, publish in the order the card gives. Each step is safe to repeat:
@@ -118,6 +119,13 @@ Each run:
 6. If the MR is clean (none of your threads remain open and you found nothing new): `kanban_comment` the `reviewed head` line, then `kanban_block` with reason `Ready for Nick's review: <MR URL>` and a summary of what you checked. Do not post or approve. The GitLab reviewer state stays as it is for Nick to change.
 
 The check releases a parked card when the author pushes or replies, and completes the card when the MR closes. When a review card is blocked with a reason starting `Ready for Nick's review`, the check sends Nick a macOS notification once per block and records it with a `mr-steward notified Nick` card comment, so keep that reason wording exact. A blocked card stays blocked until Nick acts or the MR closes. If Nick completes a review card, no new one is made for that MR. Archiving it doesn't change that.
+
+## Answering Nick's status questions about the steward
+
+- **"Has the steward picked up MR X?"** Search every board, archived cards included, before saying no: `for b in default takeoff; do hermes kanban --board $b list --archived --json; done`, and grep for the MR iid. Project MRs live on the project board, not `default`, so a default-only check misses them.
+- `hermes kanban show` truncates long block reasons and worker output. Read them in full from the board's SQLite: `sqlite3 ~/.hermes/kanban/boards/<board>/kanban.db "select kind,payload from task_events where task_id='<id>' and kind in ('blocked','commented') order by id desc limit 3"` and `select author,body from task_comments where task_id='<id>'`.
+- **"Where is the AI review feedback?"** A clean review posts nothing to GitLab, so its findings and open questions exist only in the card's block reason. Say so, and separate them from other AI reviewers' MR notes (another engineer's review-team coverage note, the company review bot), noting which commit each one reviewed.
+- **"Who added these reviewers?"** The check adds sole code owners under Nick's account, so GitLab's system notes show Nick. Unexpected code-owner sections usually mean the branch's diff against its target grew, e.g. a merge that pulled a newer `main` into a stacked branch whose parent is behind. Check the changed-file count before picking reviewers; syncing the parent with `main` or retargeting after the parent merges removes those sections, and their reviewer-question cards can be closed instead of answered.
 
 ## Never
 
