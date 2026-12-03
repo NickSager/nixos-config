@@ -447,11 +447,8 @@ class Adapter(unittest.TestCase):
             return mock.Mock(stdout="")
         with mock.patch("subprocess.run", fake):
             gl = GitLab.with_glab(ME, "glab")
-            gl.set_reviewers(mr_obj(), [2, 3])
             gl.retarget(mr_obj(), "main")
-        self.assertEqual(seen[0], ["glab", "api", "--method", "PUT", "projects/group%2Frepo/merge_requests/1",
-                                   "-F", "reviewer_ids=[2, 3]"])
-        self.assertEqual(seen[1][-2:], ["-f", "target_branch=main"])
+        self.assertEqual(seen[0][-2:], ["-f", "target_branch=main"])
 
     def test_paginated_pages_are_joined(self):
         self.assertEqual(_concat_json('[{"a":1}]\n[{"a":2}]'), [{"a": 1}, {"a": 2}])
@@ -674,62 +671,61 @@ TAKEOFF = ("/features/takeoff-feature/", [(1, ME), (2, "max"), (3, "james"), (4,
 
 
 class Reviewers(unittest.TestCase):
+    """The check never requests a review; it suggests reviewers to Nick on a blocked card."""
+
     def _run(self, rules, current=(), settings=SETTINGS):
         gl = FakeGitLab(mine=[mr_json(1, ME, **P57)], approvals={1: rules},
                         reviewers={1: list(current)}, mrs={1: mr_json(1, ME, **P57)})
         board = FakeBoard()
         lines = Steward(settings, GitLab(ME, gl), board).run()
+        self.assertEqual(gl.wrote("PUT"), [])
         return lines, board, gl
 
-    def test_team_covers_everything(self):
-        lines, board, gl = self._run([TAKEOFF, ("/platform/**/*takeoff*/", [(2, "max"), (9, "zed")])])
-        [(_, _, fields)] = gl.wrote("PUT")
-        self.assertEqual(sorted(fields[0][1]), [2, 3])
-        self.assertEqual(board.created, [])
-
-    def test_existing_reviewers_kept_and_nothing_written_when_covered(self):
-        lines, board, gl = self._run([TAKEOFF], current=[(2, "max"), (3, "james")])
-        self.assertEqual(gl.writes, [])
-
-    def test_sole_owner_is_added(self):
-        _, board, gl = self._run([TAKEOFF, ("/features/x/", [(7, "solo"), (1, ME)])])
-        [(_, _, fields)] = gl.wrote("PUT")
-        self.assertIn(7, fields[0][1])
-        self.assertEqual(board.created, [])
-
-    def test_configured_path_reviewer_is_used(self):
-        settings = Settings(**{**SETTINGS.__dict__, "path_reviewers": {"/features/gateway-feature/": ["gw"]}})
-        _, board, gl = self._run([TAKEOFF, ("/features/gateway-feature/", [(8, "gw"), (9, "other")])], settings=settings)
-        [(_, _, fields)] = gl.wrote("PUT")
-        self.assertIn(8, fields[0][1])
-        self.assertEqual(board.created, [])
-
-    def test_ambiguous_section_adds_known_and_asks_nick_once(self):
-        rules = [TAKEOFF, ("/features/gateway-feature/", [(8, "gw1"), (9, "gw2"), (1, ME)])]
-        lines, board, gl = self._run(rules)
-        [(_, _, fields)] = gl.wrote("PUT")
-        self.assertEqual(sorted(fields[0][1]), [2, 3])
+    def test_team_is_suggested_not_added(self):
+        _, board, _ = self._run([TAKEOFF, ("/platform/**/*takeoff*/", [(2, "max"), (9, "zed")])])
         [(_, cid, card)] = board.created
-        self.assertTrue(card.blocked)
         self.assertEqual(board.status("takeoff", cid), "blocked")
+        self.assertIsNone(card.assignee)
+        self.assertIn("@max: project team", card.body)
+        self.assertIn("@james: project team", card.body)
+        self.assertNotIn("@zed", card.body)
+
+    def test_nothing_asked_when_current_reviewers_cover_every_section(self):
+        _, board, _ = self._run([TAKEOFF], current=[(2, "max"), (3, "james")])
+        self.assertEqual(board.created, [])
+
+    def test_sole_owner_is_suggested_not_added(self):
+        _, board, _ = self._run([TAKEOFF, ("/features/x/", [(7, "solo"), (1, ME)])],
+                                current=[(2, "max"), (3, "james")])
+        [(_, _, card)] = board.created
+        self.assertIn("@solo: sole code owner of `/features/x/`", card.body)
+
+    def test_configured_path_reviewer_is_suggested(self):
+        settings = Settings(**{**SETTINGS.__dict__, "path_reviewers": {"/features/gateway-feature/": ["gw"]}})
+        _, board, _ = self._run([TAKEOFF, ("/features/gateway-feature/", [(8, "gw"), (9, "other")])],
+                                current=[(2, "max"), (3, "james")], settings=settings)
+        [(_, _, card)] = board.created
+        self.assertIn("@gw: configured for", card.body)
+        self.assertNotIn("@other", card.body)
+
+    def test_ambiguous_section_is_listed_and_asked_once(self):
+        rules = [TAKEOFF, ("/features/gateway-feature/", [(8, "gw1"), (9, "gw2"), (1, ME)])]
+        _, board, gl = self._run(rules)
+        [(_, cid, card)] = board.created
         self.assertIn("@gw1", card.body)
         self.assertNotIn(f"@{ME}", card.body)
-        gl2 = FakeGitLab(mine=[mr_json(1, ME, **P57)], approvals={1: rules}, reviewers={1: [(2, "max"), (3, "james")]},
-                         mrs={1: mr_json(1, ME, **P57)})
         board.complete("takeoff", cid, "answered")
-        Steward(SETTINGS, GitLab(ME, gl2), board).run()
+        Steward(SETTINGS, GitLab(ME, gl), board).run()
         self.assertEqual(len(board.created), 1)
+        self.assertEqual(gl.wrote("PUT"), [])
 
-    def test_reviewer_someone_removed_is_not_added_back(self):
+    def test_reviewer_someone_removed_is_not_suggested(self):
         gl = FakeGitLab(mine=[mr_json(1, ME, **P57)], approvals={1: [TAKEOFF]}, reviewers={1: [(3, "james")]})
         gl.system(1, "removed review request for @max")
-        Steward(SETTINGS, GitLab(ME, gl), FakeBoard()).run()
+        board = FakeBoard()
+        Steward(SETTINGS, GitLab(ME, gl), board).run()
         self.assertEqual(gl.writes, [])
-
-    def test_question_card_has_no_worker(self):
-        _, board, _ = self._run([TAKEOFF, ("/features/gateway-feature/", [(8, "gw1"), (9, "gw2")])])
-        [(_, _, card)] = board.created
-        self.assertIsNone(card.assignee)
+        self.assertEqual(board.created, [])
 
     def test_nick_and_empty_sections_are_skipped(self):
         _, board, gl = self._run([("/features/takeoff-feature/", [(1, ME)]), ("/pnpm-lock.yaml", [])])

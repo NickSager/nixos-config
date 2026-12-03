@@ -351,23 +351,27 @@ Failed jobs (read each log with `glab api "projects/{urllib.parse.quote(mr.proje
 """
 
 
-def reviewers_body(mr: MergeRequest, unresolved: list[OwnerRule], added: list[str]) -> str:
+def reviewers_body(mr: MergeRequest, suggested: dict[str, str], unresolved: list[OwnerRule]) -> str:
+    picks = "\n".join(f"- @{u}: {why}" for u, why in suggested.items()) or "- nobody"
     rows = "\n".join(
         f"- `{r.pattern}`: {', '.join('@' + u for _, u in r.approvers[:12])}"
         + (f" (+{len(r.approvers) - 12} more)" if len(r.approvers) > 12 else "")
         for r in unresolved
-    )
+    ) or "- none"
     return f"""{REVIEWERS_MARK.format(ref=mr.ref)}
-Who should review the code-owner sections of {mr.web_url} that the project team doesn't own?
+Reviewers for {mr.web_url}: nothing has been requested. Adding a reviewer is Nick's call.
 
-Already added as reviewers: {', '.join('@' + u for u in added) or 'nobody new'}.
+Suggested reviewers (not added):
+{picks}
 
-Unowned sections and their eligible code owners:
+Code-owner sections with no obvious reviewer, and their eligible code owners:
 {rows}
 
-Nick: add the reviewer on GitLab (or say none is needed), then complete this card. To make the choice
-automatic next time, add the path under `path_reviewers` in nixos-config `modules/shared/mr-steward.nix`.
-No worker runs this card.
+A long list of sections usually means the MR's diff against its target grew (for example a stacked
+branch that merged a newer `main` than its parent has); fix the diff before asking anyone.
+
+Nick: add whoever you want on GitLab (or nobody), then complete this card.
+No worker runs this card, and no worker adds reviewers.
 """
 
 
@@ -666,8 +670,10 @@ class Steward:
     # Reviewers
 
     def code_owner_reviewers(self) -> None:
-        """Ask the project team first, then a configured or sole owner; ask Nick about the rest.
-        Anyone ever removed from an MR's reviewers is never added back."""
+        """Suggest reviewers to Nick on a blocked card; never request a review on GitLab.
+
+        The project team comes first, then a configured or sole code owner per section. Anyone
+        already reviewing or ever removed from the MR's reviewers is not suggested."""
         for mr in self._mine():
             route = self.settings.route(mr)
             rules = self.forge.owner_rules(mr)
@@ -675,44 +681,45 @@ class Steward:
             have = {u for _, u in current}
             skip = {self.settings.user, mr.author} | self.forge.removed_reviewers(mr)
             eligible = [(r, names) for r in rules if (names := {u: i for i, u in r.approvers if u not in skip})]
-            chosen: dict[str, int] = {u: i for i, u in current}
-            team_ids = {u: i for _, names in eligible for u, i in names.items() if u in route.team}
+            covered = set(have)
+            suggested: dict[str, str] = {}
+            team = {u for _, names in eligible for u in names if u in route.team}
             for u in route.team:  # the project team first, whenever any section lets them approve
-                if u in team_ids:
-                    chosen.setdefault(u, team_ids[u])
+                if u in team and u not in have:
+                    suggested[u] = "project team"
+                    covered.add(u)
             unresolved = []
             for r, names in eligible:
-                if chosen.keys() & names.keys():
+                if covered & names.keys():
                     continue
                 picks = [u for u in self._configured(r.pattern) if u in names]
+                why = "configured for"
                 if not picks and len(names) == 1:
-                    picks = list(names)
+                    picks, why = list(names), "sole code owner of"
                 if picks:
                     for u in picks:
-                        chosen.setdefault(u, names[u])
+                        suggested.setdefault(u, f"{why} `{r.pattern}`")
+                        covered.add(u)
                 else:
                     unresolved.append(OwnerRule(r.pattern, tuple((i, u) for u, i in names.items())))
-            added = [u for u in chosen if u not in have]
-            if added:
-                self._do(f"add reviewers {', '.join(added)} to {mr.ref}",
-                         lambda mr=mr, ch=dict(chosen): self.forge.set_reviewers(mr, list(ch.values())))
-            if unresolved:
-                self._ask_reviewers(mr, route, unresolved, added)
+            if suggested or unresolved:
+                self._ask_reviewers(mr, route, suggested, unresolved)
 
-    def _ask_reviewers(self, mr: MergeRequest, route: Route, unresolved: list[OwnerRule], added: list[str]) -> None:
+    def _ask_reviewers(self, mr: MergeRequest, route: Route, suggested: dict[str, str],
+                       unresolved: list[OwnerRule]) -> None:
         patterns = ",".join(sorted(r.pattern for r in unresolved))
-        key = f"mr-steward:reviewers:{mr.ref}:{patterns}"
+        key = f"mr-steward:reviewers:{mr.ref}:{','.join(sorted(suggested))}:{patterns}"
         if has_key(self.board.cards(route.board), key):
             return
         jira = jira_key(mr) or mr.ref.split("/")[-1]
         new = NewCard(
-            title=f"{jira} {mr.ref.split('/')[-1]}: who reviews {', '.join(r.pattern for r in unresolved)}?"[:200],
-            body=reviewers_body(mr, unresolved, added) + key_mark(key),
+            title=f"{jira} {mr.ref.split('/')[-1]}: pick reviewers",
+            body=reviewers_body(mr, suggested, unresolved) + key_mark(key),
             assignee=None,  # a question for Nick; no worker
             idempotency_key=key,
             blocked=True,
         )
-        self._create(route.board, new, f"ask Nick who reviews {patterns} on {mr.ref}")
+        self._create(route.board, new, f"ask Nick about reviewers for {mr.ref}")
 
     def _configured(self, pattern: str) -> list[str]:
         for glob, users in self.settings.path_reviewers.items():

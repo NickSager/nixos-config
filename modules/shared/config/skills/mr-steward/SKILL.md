@@ -5,7 +5,7 @@ description: Use when working an mr-steward feedback round or review card.
 
 # MR steward
 
-The hourly `mr-steward` check creates Kanban cards from GitLab activity: feedback rounds, review cards, sync cards, CI fix cards, and reviewer questions. It also makes these GitLab changes itself: it adds a stacked MR's parent as a merge blocker, adds code-owner reviewers (never re-adding someone removed), moves a child to its merged parent's target when GitLab didn't. It makes a sync card when a stacked MR's parent moves or merges, and when any MR conflicts with its target. A round card waits until the reviewer has been quiet for 30 minutes or has submitted their review, so one review becomes one round. Stale or missing pipelines are reported by the standup, not by the check. This skill says how to work them. The card body names which procedure applies, the MR, the branches and the reviewer profile; read it first.
+The hourly `mr-steward` check creates Kanban cards from GitLab activity: feedback rounds, review cards, sync cards, CI fix cards, and reviewer suggestions. It also makes these GitLab changes itself: it adds a stacked MR's parent as a merge blocker, moves a child to its merged parent's target when GitLab didn't. It makes a sync card when a stacked MR's parent moves or merges, and when any MR conflicts with its target. A round card waits until the reviewer has been quiet for 30 minutes or has submitted their review, so one review becomes one round. Stale or missing pipelines are reported by the standup, not by the check. This skill says how to work them. The card body names which procedure applies, the MR, the branches and the reviewer profile; read it first.
 
 GitLab writes go through `glab` and post under Nick's account. Do not add a bot marker to anything you post. Never approve, merge an MR, rebase, or force-push.
 
@@ -96,11 +96,13 @@ A pipeline failed on the head of Nick's MR, or in the merge train.
 
 ## Reviewer question (cards marked `mr-steward:reviewers`)
 
-Created blocked for Nick, with no assignee. The check already added the project team (and any configured or sole code owner) as reviewers; the card lists code-owner sections it couldn't settle, with candidates. Nick adds reviewers on GitLab and completes it. If a worker ever picks one up, block it again and change nothing.
+Created blocked for Nick, with no assignee. The check requests no reviews itself: the card suggests the project team and any configured or sole code owner, and lists code-owner sections it couldn't settle, with candidates. Nick adds reviewers on GitLab and completes it. If a worker ever picks one up, block it again and change nothing.
+
+**Requesting a review is Nick's step, always.** No card, worker or script adds, swaps or re-adds an MR reviewer (`reviewer_ids`, `glab mr create --reviewer`, `glab mr update --reviewer`, `/assign_reviewer`), even a sole code owner or the project team. Need one? Block the card with the suggestion and wait for Nick. Removing a reviewer is also his call.
 
 ## Draft and Jira rules (all cards)
 
-- A stacked MR (one targeting another ticket's branch) is opened as a draft, and its card records the local check results as "local only; CI pending: stacked on `<target>`". The check adds the parent MR as a merge blocker and the reviewers.
+- A stacked MR (one targeting another ticket's branch) is opened as a draft, and its card records the local check results as "local only; CI pending: stacked on `<target>`". The check adds the parent MR as a merge blocker and suggests reviewers to Nick.
 
 - Never mark an MR ready (leave draft) while it targets anything but `main` or `release/*`, or while the latest pipeline on its head isn't `success`.
 - Jira status follows the MR: draft = In Progress; ready with a green pipeline on `main` = Code Review; merged = Done. Don't move a ticket ahead of that.
@@ -143,7 +145,7 @@ The check releases a parked card when the author pushes or replies, and complete
   Write the body with `write_file`, not a heredoc or `sed` in the shell command: the body contains `git push origin HEAD:<branch>` and `main`, which trips Nick's push deny rule when it appears in command text.
 - **Shared restart-token conflicts** (e.g. `qxo.com/sync-hash` in the gateway `values.yaml`). Every route or auth ConfigMap change bumps one value, so two MRs touching the gateway always conflict there. Resolve by keeping every dated comment from both sides in date order and setting one new value that names both changes. It's a one-line fix, but it's hand-written, so it needs the authorization section above.
 - **Explaining options.** Each option's reason must stand on its own and match what the option actually changes. Don't justify an option with the state of a sibling MR ("the gateway route hasn't merged yet"): sibling MRs are expected to merge, so plan as if they have.
-- **"Who added these reviewers?"** The check adds sole code owners under Nick's account, so GitLab's system notes show Nick. Unexpected code-owner sections usually mean the branch's diff against its target grew, e.g. a merge that pulled a newer `main` into a stacked branch whose parent is behind. Check the changed-file count before picking reviewers; syncing the parent with `main` or retargeting after the parent merges removes those sections, and their reviewer-question cards can be closed instead of answered.
+- **"Who added these reviewers?"** Not the check any more: it only suggests them. A request in GitLab's system notes under Nick's account was Nick, or an older steward build (its cron output in `~/.hermes/cron/output/<job id>/` logs `add reviewers ...`). Unexpected code-owner sections usually mean the branch's diff against its target grew, e.g. a merge that pulled a newer `main` into a stacked branch whose parent is behind. Check the changed-file count before suggesting reviewers; syncing the parent with `main` or retargeting after the parent merges removes those sections, and their reviewer-question cards can be closed instead of answered.
 
 ## Never
 
