@@ -42,6 +42,16 @@ on the previous working day (Friday for a Monday standup).
 3. **Feedback rounds on Nick's MRs.** Open cards whose body has
    `<!-- mr-steward:round <ref> n=<n> -->`. Report each with its state; a
    `blocked` round is waiting on Nick's answer, so quote its question.
+   A `blocked` sync card whose body says **Waiting for Nick** needs his go-ahead
+   to merge the target into an approved MR; list it in **Suggested Focus**.
+   So does a `blocked` card whose body has `<!-- mr-steward:followup <ref> -->`:
+   nits deferred to a follow-up ticket instead of a push. Give the tickets and
+   the MR; Nick completes the card once he has looked.
+4. **Threads waiting on a reviewer.** On each of Nick's open MRs, list every
+   unresolved resolvable thread whose last human note is Nick's and is more than
+   24 hours old: the reviewer hasn't come back to a reply Nick left open. Give
+   the reviewer, the thread link (`<MR URL>#note_<first note id>`), and the
+   first line of Nick's reply, so he can nudge them.
 
 Keep it to what changed and what needs Nick. Put any review that is ready for
 him, and any blocked round, into **Suggested Focus**.

@@ -108,6 +108,10 @@ REVIEWERS_MARK = "<!-- mr-steward:reviewers {ref} -->"
 MARK = re.compile(r"<!-- mr-steward:(review|round|sync|ci|reviewers) (\S+!\d+)(?: n=(\d+))? -->")
 # Kinds whose worker pushes to Nick's MR branch: at most one open at a time per MR.
 WRITERS = frozenset({"round", "sync", "ci"})
+# A round waits until the reviewer has been quiet this long, so one review becomes one round.
+QUIET_SECONDS = 30 * 60
+# System notes that mean a reviewer submitted their review: no more comments are coming in it.
+SUBMITTED = ("requested changes", "approved this merge request")
 # "deleted the `old` branch. This merge request now targets the `main` branch" (seen on !11341), or a hand change.
 RETARGET = re.compile(r"deleted the `([^`]+)` branch\. This merge request now targets the `([^`]+)` branch"
                       r"|changed target branch from `([^`]+)` to `([^`]+)`")
@@ -229,8 +233,8 @@ Note IDs only grow, so a note by Nick's account with an ID above `{newest}` was 
 At the start of every run, `git fetch origin {mr.source_branch}`. If `git rev-list origin/{mr.source_branch}..HEAD`
 is empty (first run, or a retry before any commit), run `git switch -C mr-steward/{slug(mr)}-{mr.iid}-n{newest} origin/{mr.source_branch}`
 (never `git reset --hard`: Nick's approval rules block it). Otherwise you
-already have round commits: keep them, never reset. Publish with `git push origin "$(git branch --show-current)":{mr.source_branch}`;
-never force-push and never merge another branch in."""
+already have round commits: keep them, never reset. Before publishing, bring in the target: {_merge_target(mr)}
+Publish with `git push origin "$(git branch --show-current)":{mr.source_branch}`; never force-push."""
     context = ticket_context(mr, original)
     record = (f"comment once on `{key}` in Jira with the threads, commit SHA and verdict"
               if key else "add one top-level MR note with the commit SHA and verdict")
@@ -248,9 +252,12 @@ Threads to address:
 **Round review:** when ready, post the reply plan as a card comment, then call `kanban_request_review`
 with `reviewer="{route.reviewer}"`. The reviewer reviews `origin/{mr.source_branch}..HEAD` only, and re-runs the checks.
 
-**Reviewer, on approval** (idempotently, in this order, then complete the card): push as above; post each
-reply from the latest reply plan; resolve the threads marked resolve; {record}.
-If any step fails, request changes with the error instead of completing.
+**Reviewer, on approval** (idempotently, in this order, then complete the card): push as above; then
+`python3 ~/.hermes/scripts/mr-steward-publish.py`, which posts every reply in the latest reply plan, resolves the
+threads it marks resolve=yes, and files deferred nits on a blocked follow-up card (it reads this card from
+`HERMES_KANBAN_BOARD` and `HERMES_KANBAN_TASK`; pass `--board {route.board} --card <this card's id>` otherwise);
+then {record}. If the script exits non-zero, fix what it names and run it again; it skips what is already done.
+Never post or resolve threads by hand.
 
 {context}
 """
@@ -280,21 +287,35 @@ def _worktree(mr: MergeRequest, route: Route, kind: str) -> str:
     return f"You have a scratch workspace. Clone the repo there once: `glab repo clone {mr.project} repo`."
 
 
+def _merge_target(mr: MergeRequest) -> str:
+    """Pre-push step for round and CI cards: one push carries the fix and the sync,
+    so approvals reset once and GitLab never sees a conflicting head."""
+    return (f"`git fetch origin {mr.target_branch}`; if `git merge-base --is-ancestor origin/{mr.target_branch} HEAD` "
+            f"fails, check it merges cleanly with `git merge-tree --write-tree HEAD origin/{mr.target_branch}` "
+            f"(non-zero exit means conflicts). Clean: `git merge --no-ff origin/{mr.target_branch}` with the message "
+            f"`chore: merge {mr.target_branch} into {mr.source_branch}`, then re-run the checks. Conflicts: do not push; "
+            "block the card with the conflicting files (the skill's Sync card rules say which you may resolve).")
+
+
 def _checkout(mr: MergeRequest, kind: str, tag: str) -> str:
     wt = f"mr-steward/{slug(mr)}-{mr.iid}-{kind}-{tag}"
     return f"""At the start of every run, `git fetch origin {mr.source_branch}`. If `git rev-list origin/{mr.source_branch}..HEAD`
 is empty, run `git switch -C {wt} origin/{mr.source_branch}` (never `git reset --hard`). Otherwise keep your commits.
-Publish with a normal `git push origin "$(git branch --show-current)":{mr.source_branch}`; never force-push."""
+{"" if kind == "sync" else "Before publishing, bring in the target: " + _merge_target(mr) + chr(10)}Publish with a normal `git push origin "$(git branch --show-current)":{mr.source_branch}`; never force-push."""
 
 
 def sync_body(mr: MergeRequest, target: str, target_sha: str, why: str, route: Route,
-              original: Card | None, generated: list[dict]) -> str:
+              original: Card | None, generated: list[dict], approvers: tuple[str, ...] = ()) -> str:
+    hold = (f"""
+**Waiting for Nick:** this MR is approved by {', '.join('@' + u for u in approvers)}, and pushing the merge
+resets those approvals. The card was created blocked; Nick unblocks it to go ahead.
+""" if approvers else "")
     regen = "\n".join(f"- `{g['glob']}`: `{g['command']}`" for g in generated) or "- none configured"
     return f"""{SYNC_MARK.format(ref=mr.ref)}
 Sync Nick's merge request {mr.web_url} with `{target}` ({why}).
 
 Follow the **Sync card** procedure in the `mr-steward` skill.
-
+{hold}
 {_worktree(mr, route, "sync")}
 {_checkout(mr, "sync", target_sha[:10])}
 Merge in `origin/{target}` (at `{target_sha}` when this card was made) with the message
@@ -368,6 +389,7 @@ class Steward:
     # Opens the git repo a card workspace belongs to; None turns branch removal off.
     repo_at: Callable[[str], Repo | None] | None = None
     bundle_dir: Path | None = None
+    clock: Callable[[], float] = time.time
 
     def _do(self, message: str, effect) -> object:
         self.actions.append(("would " if self.dry_run else "") + message)
@@ -481,8 +503,9 @@ class Steward:
         for mr in self.forge.my_open_mrs():
             if mr.ref in self.settings.ignore:
                 continue
-            todo = unanswered(self.forge.threads(mr), self.settings.user)
-            if not todo:
+            threads = self.forge.threads(mr)
+            todo = unanswered(threads, self.settings.user)
+            if not todo or self._reviewer_still_writing(threads, todo):
                 continue
             route = self.settings.route(mr)
             cards = self.board.cards(route.board)
@@ -505,6 +528,14 @@ class Steward:
                 branch=f"mr-steward/{slug(mr)}-{mr.iid}-n{newest}",
             )
             self._create(route.board, new, f"create feedback round {n} for {mr.ref} on {route.board} ({len(todo)} threads)")
+
+    def _reviewer_still_writing(self, threads: list[Thread], todo: list[Thread]) -> bool:
+        """True while the newest comment is recent and its author hasn't submitted their review."""
+        last = max((n for t in todo if (n := t.last_human_note())), key=lambda n: n.created_at)
+        if self.clock() - last.created_at >= QUIET_SECONDS:
+            return False
+        return not any(n.system and n.author == last.author and n.created_at >= last.created_at - 60
+                       and n.body.startswith(SUBMITTED) for t in threads for n in t.notes)
 
     @staticmethod
     def _original_card(cards: list[Card], mr: MergeRequest) -> Card | None:
@@ -540,9 +571,12 @@ class Steward:
     def _sync(self, mr: MergeRequest, parent: MergeRequest | None) -> None:
         if is_trunk(mr.target_branch):
             merged = self._unsynced_merged_parent(mr)
-            if merged is None:
+            if merged is not None:
+                target, why, mark = mr.target_branch, f"its parent {merged.ref} merged", f"parent:{merged.iid}"
+            elif mr.has_conflicts:
+                target, why, mark = mr.target_branch, f"it conflicts with {mr.target_branch}", ""
+            else:
                 return
-            target, why, mark = mr.target_branch, f"its parent {merged.ref} merged", f"parent:{merged.iid}"
         elif parent is not None:
             if not self.forge.behind(mr.project, mr.source_branch, mr.target_branch):
                 return
@@ -565,17 +599,20 @@ class Steward:
             self.actions.append(f"{mr.ref} targets {target}, which no longer exists; check it by hand")
             return
         key = jira_key(mr) or mr.ref.split("/")[-1]
+        approvers = tuple(self.forge.approved_by(mr))
         new = NewCard(
             title=f"{key} {mr.ref.split('/')[-1]} sync with {target}",
             body=sync_body(mr, target, head, why, route, self._original_card(cards, mr),
-                           self.settings.generated.get(mr.project, [])),
+                           self.settings.generated.get(mr.project, []), approvers),
+            blocked=bool(approvers),
             assignee=route.implementer,
             # a parent merge is synced once; a parent push once per parent head
             idempotency_key=f"mr-steward:sync:{mr.ref}:{mark or target + ':' + head}",
             project=route.project,
             branch=f"mr-steward/{slug(mr)}-{mr.iid}-sync-{head[:10]}",  # same name the card's checkout uses
         )
-        self._create(route.board, new, f"create sync card for {mr.ref} with {target} ({why})")
+        held = f"; blocked for Nick: merging resets approvals by {', '.join(approvers)}" if approvers else ""
+        self._create(route.board, new, f"create sync card for {mr.ref} with {target} ({why}{held})")
 
     def _unsynced_merged_parent(self, mr: MergeRequest) -> MergeRequest | None:
         """A parent that merged into this MR's target and whose landed commit the branch still lacks.

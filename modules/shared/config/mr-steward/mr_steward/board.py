@@ -46,6 +46,7 @@ class Board(Protocol):
     def complete(self, board: str, card_id: str, summary: str) -> bool: ...
     def last_block(self, board: str, card_id: str) -> tuple[float, str] | None: ...
     def last_comment_at(self, board: str, card_id: str, prefix: str) -> float | None: ...
+    def comment_bodies(self, board: str, card_id: str) -> list[str]: ...
     def comment(self, board: str, card_id: str, text: str) -> None: ...
     def refresh(self) -> None: ...
 
@@ -86,6 +87,11 @@ class HermesBoard:
         stamps = [c["created_at"] for c in self._show(board, card_id).get("comments", [])
                   if (c.get("body") or "").startswith(prefix)]
         return float(max(stamps)) if stamps else None
+
+    def comment_bodies(self, board: str, card_id: str) -> list[str]:
+        """Card comments, oldest first."""
+        comments = sorted(self._show(board, card_id).get("comments", []), key=lambda c: c["created_at"])
+        return [c.get("body") or "" for c in comments]
 
     def comment(self, board: str, card_id: str, text: str) -> None:
         self._run(board, "comment", card_id, text)

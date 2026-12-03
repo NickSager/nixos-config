@@ -28,6 +28,7 @@ class MergeRequest:
     gid: int = 0  # instance-wide id, used by MR dependencies
     draft: bool = False
     landed_sha: str = ""  # the commit a merged MR put on its target (squash or merge commit)
+    has_conflicts: bool = False  # GitLab can't merge the source into the target cleanly
 
     @property
     def ref(self) -> str:
@@ -106,6 +107,9 @@ class Forge(Protocol):
     def add_blocker(self, mr: MergeRequest, blocking_gid: int) -> None: ...
     def set_reviewers(self, mr: MergeRequest, user_ids: list[int]) -> None: ...
     def retarget(self, mr: MergeRequest, target: str) -> None: ...
+    def approved_by(self, mr: MergeRequest) -> list[str]: ...
+    def resolve(self, mr: MergeRequest, thread_id: str) -> None: ...
+    def reply(self, mr: MergeRequest, thread_id: str, body: str) -> None: ...
 
 
 def _epoch(stamp: str) -> float:
@@ -129,6 +133,7 @@ def _mr(raw: dict) -> MergeRequest:
         gid=int(raw.get("id") or 0),
         draft=bool(raw.get("draft") or raw.get("work_in_progress")),
         landed_sha=raw.get("squash_commit_sha") or raw.get("merge_commit_sha") or "",
+        has_conflicts=bool(raw.get("has_conflicts")),
     )
 
 
@@ -303,3 +308,14 @@ class GitLab:
 
     def retarget(self, mr: MergeRequest, target: str) -> None:
         self._run(self._mrp(mr), method="PUT", fields=[("target_branch", target)])
+
+    def approved_by(self, mr: MergeRequest) -> list[str]:
+        """Who has approved the MR's current head. A push resets these."""
+        raw = self._run(f"{self._mrp(mr)}/approvals", paginate=False) or {}
+        return [a["user"]["username"] for a in raw.get("approved_by") or []]
+
+    def resolve(self, mr: MergeRequest, thread_id: str) -> None:
+        self._run(f"{self._mrp(mr)}/discussions/{thread_id}", method="PUT", fields=[("resolved", "true")])
+
+    def reply(self, mr: MergeRequest, thread_id: str, body: str) -> None:
+        self._run(f"{self._mrp(mr)}/discussions/{thread_id}/notes", method="POST", fields=[("body", body)])

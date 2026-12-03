@@ -5,7 +5,7 @@ description: Use when working an mr-steward feedback round or review card.
 
 # MR steward
 
-The hourly `mr-steward` check creates Kanban cards from GitLab activity: feedback rounds, review cards, sync cards, CI fix cards, and reviewer questions. It also makes three GitLab changes itself: it adds a stacked MR's parent as a merge blocker, adds code-owner reviewers (never re-adding someone removed), and moves a child to its merged parent's target when GitLab didn't. Stale or missing pipelines are reported by the standup, not by the check. This skill says how to work them. The card body names which procedure applies, the MR, the branches and the reviewer profile; read it first.
+The hourly `mr-steward` check creates Kanban cards from GitLab activity: feedback rounds, review cards, sync cards, CI fix cards, and reviewer questions. It also makes these GitLab changes itself: it adds a stacked MR's parent as a merge blocker, adds code-owner reviewers (never re-adding someone removed), moves a child to its merged parent's target when GitLab didn't. It makes a sync card when a stacked MR's parent moves or merges, and when any MR conflicts with its target. A round card waits until the reviewer has been quiet for 30 minutes or has submitted their review, so one review becomes one round. Stale or missing pipelines are reported by the standup, not by the check. This skill says how to work them. The card body names which procedure applies, the MR, the branches and the reviewer profile; read it first.
 
 GitLab writes go through `glab` and post under Nick's account. Do not add a bot marker to anything you post. Never approve, merge an MR, rebase, or force-push.
 
@@ -26,20 +26,27 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
    - **Valid, fix clear:** fix it with a test that fails without the fix, following the original card's checks and conventions.
    - **Valid, suggested fix wrong:** make the right fix and note why it differs.
    - **Not valid:** make no change; draft a reply with the code-referenced reason.
-   - **Nit:** fix it if trivial, otherwise draft a reply that defers it with a reason.
+   - **Nit** (see *Blocking or nit* below): fix it when this round pushes anyway. When every thread in the round is a nit or a question and the MR already has an approval, push nothing. Instead, put the nits on a follow-up Jira ticket: one per MR, created in the MR's Jira project the first time and linked to the MR's ticket, then reused. Plan each nit as `fix=deferred:<ticket key>`, resolve=yes, with a reply naming the ticket. Publishing then files a blocked follow-up card on the board listing them, so the deferral shows on the board and Nick sees it, not only in Jira. A push resets approvals, so a nit alone never earns one.
    - **Cross-MR merge-order note:** confirm it against the other MR's diff; draft an acknowledgement.
    - **Needs a design or scope decision:** stop. Block the card with the question, the options and your recommendation. Nick answers on the card.
    - **Summaries and status notes** (a reviewer's "LGTM with a few comments" overview, a bot's coverage note, an "approval-held note withdrawn" notice, a bot failure notice): reply if a reply adds anything, then resolve=yes. They are never findings, and left open they only clutter the MR before merge.
    - **Suggestions you decline** (an optional idea, not a defect): reply with the reason and resolve=yes. Leave a decline open (resolve=no) only when the reviewer marked it blocking or it disputes a defect they reported; the reviewer then closes it.
    - **Automated review bot thread** (author matches `project_<id>_bot…` or the body has a `droid-review` marker): treat the same, except that a concern you can prove wrong from the code gets a reply and is resolved, because no one will come back to it.
+   **Blocking or nit.** Give each thread one class in the reply plan:
+   - `blocking`: a defect (wrong behaviour, missing check, broken contract, failing test, security), a request the reviewer marks blocking or "must", or anything the repo's AGENTS.md rules require.
+   - `nit`: style, naming, wording, a comment, an optional idea, anything marked `nit:`, `optional`, `minor`, `suggestion:` or `non-blocking`, and a bot finding rated low or info. On an approved MR, a comment from the approver that names no defect is a nit.
+   - `question`: asks for an explanation only; answer it, no change.
+   When unsure, pick `blocking` and say why in one line. Read approvals with `glab api ".../merge_requests/<iid>/approvals"` (`approved_by`).
 5. Commit with conventional-commit messages that include the Jira key. Run every check the card names. For each fix, name the test that fails without it. Do not push.
 6. Post the **reply plan** as one `kanban_comment`, in full on every pass (after changes are requested too):
 
    ```
    mr-steward reply plan
-   - <thread id>: resolve=yes|no, fix=<sha or none>
-     <reply text exactly as it should be posted>
+   - <thread id>: class=blocking|nit|question, resolve=yes|no, fix=<sha, none, or deferred:<ticket key>>
+     <reply text exactly as it should be posted, indented; it may run several lines>
    ```
+
+   The publish script reads this comment, so keep the format exact: each reply indented under its thread line, `(no reply)` as the reply only for summaries and status notes. Every other thread gets a reply. Notes for the reviewer go after the last thread, unindented.
 
    Then call `kanban_request_review` with the reviewer from the card body, pasting the check results.
 
@@ -47,18 +54,18 @@ Comments on one of Nick's MRs. The implementer addresses them; the reviewer chec
 
 1. Review `origin/<source>..HEAD` with `code-review` against the repo standards and the Jira ticket, and re-run the checks the card names yourself. Then run `gitlab-mr-review-local` on the same range: it is the review team that posts on the MR after a push, so its findings here are the next round's comments. Any real finding from either review means request changes. Loop locally as many times as needed; every push resets approvals and starts another reviewer pass, so a round publishes once, only after both reviews are clean.
    Also check the MR description still matches the change (rollback, testing, scope); fix it with `glab api -X PUT .../merge_requests/<iid> -f description=...` at publish, which resets nothing.
-2. Read the latest `mr-steward reply plan` comment on the card. Judge each reply: is it accurate, does it answer the comment, is the resolve decision right?
+2. Read the latest `mr-steward reply plan` comment on the card. Judge each reply: is it accurate, does it answer the comment, is the resolve decision right, is the class right? A defect filed as a nit, or a round that pushes only nits on an approved MR, means request changes.
 3. If anything falls short, request changes with specifics. The card returns to the implementer, whose commits are kept.
 4. On approval, publish in the order the card gives. Each step is safe to repeat:
+   - **Bring in the target:** follow the card's "Before publishing" step. If the target merges cleanly, merge it and re-run the checks so this push carries both. If it conflicts, do not push: request changes with the conflicting files, or block for Nick when they are hand-written.
    - **Push:** `git fetch origin <source>`, then skip the push if `git merge-base --is-ancestor HEAD origin/<source>` succeeds. If the push is rejected because the branch moved, `git fetch`, `git merge origin/<source>` (never rebase), re-run the checks, and push once more. If it fails again, request changes with the error.
-   - **Replies:** for each thread, first GET the discussion. Skip it if it already has a note by Nick's account with an ID above the round base note ID in the card. Otherwise post the plan's text exactly: `glab api --method POST "projects/<url-encoded project>/merge_requests/<iid>/discussions/<id>/notes" -f body=...`. For general (unresolvable) comments, reply the same way in their discussion.
-   - **Resolve:** resolve each thread marked resolve=yes: `glab api --method PUT ".../discussions/<id>" -F resolved=true`. Leave open only threads marked resolve=no: a disputed defect or blocking thread, or one waiting on later work.
+   - **Replies, resolves and deferred nits:** run `python3 ~/.hermes/scripts/mr-steward-publish.py`. It reads the latest reply plan on this card, posts each reply not already posted this round, resolves each thread marked resolve=yes, and files a blocked follow-up card for `fix=deferred:` nits. It exits non-zero and names each thread that failed; fix the cause and run it again, since it skips what already landed. Never post or resolve threads by hand. Threads marked resolve=no stay open: a disputed defect or blocking thread, or one waiting on later work.
    - **Record:** make the single Jira comment (or MR note) the card names, listing threads, commit SHA and verdict.
-5. Complete the card with the commit SHA and a one-line outcome per thread.
+5. Complete the card with the commit SHA, the publish script's output, and a one-line outcome per thread. Don't complete it until the script exits 0.
 
 ## Sync card (cards marked `mr-steward:sync`)
 
-Nick's MR is stacked and its target branch moved (the parent got new commits, or the parent merged and the MR now targets `main`). Bring the target in by **merge**, never rebase: squash-on-merge turns the branch into one commit on `main`, so `main` stays one logical commit per ticket in dependency order.
+Nick's MR is stacked and its target branch moved (the parent got new commits, or the parent merged and the MR now targets `main`), or the MR conflicts with its target. When the MR already has approvals, the card is created blocked with a **Waiting for Nick** note, because the push resets them; work it only after Nick unblocks it. Bring the target in by **merge**, never rebase: squash-on-merge turns the branch into one commit on `main`, so `main` stays one logical commit per ticket in dependency order.
 
 ### Implementer
 
@@ -85,7 +92,7 @@ A pipeline failed on the head of Nick's MR, or in the merge train.
 1. Run the checkout commands in the card body. Read each failed job's log (the card gives the command); find the first real error, not the last line.
 2. If the failure is flaky or infrastructure (runner lost, registry timeout, network), do not change code: block the card with the evidence and say "retry the job"; never retry it yourself.
 3. Otherwise reproduce locally with the job's command, fix with a test where possible, commit with the Jira key, and run the checks the card names.
-4. `kanban_request_review`. The reviewer reviews `origin/<source>..HEAD`, re-runs the checks, pushes normally (same moved-branch rule as sync), and completes the card with the pipeline link. A merge-train failure on a change that `main` broke goes to Nick as a block, not a fix.
+4. `kanban_request_review`. The reviewer reviews `origin/<source>..HEAD`, follows the card's "Before publishing" step, re-runs the checks, pushes normally (same moved-branch rule as sync), and completes the card with the pipeline link. A merge-train failure on a change that `main` broke goes to Nick as a block, not a fix.
 
 ## Reviewer question (cards marked `mr-steward:reviewers`)
 
@@ -122,15 +129,27 @@ The check releases a parked card when the author pushes or replies, and complete
 
 ## Answering Nick's status questions about the steward
 
+- **"Can't GitLab merge `main` in for us?"** No. The Rebase button only works when nothing conflicts, and it rewrites the branch, which resets approvals anyway. Merge trains and merged-results pipelines only *test* the MR against `main`; they never change the branch. Show the conflict with `git merge-tree --write-tree origin/main origin/<source>` (non-zero exit means conflicts) or `has_conflicts` from `/changes`, then do the merge on a sync card or with Nick's go-ahead.
+- **Stuck round card.** If the card says `ready` but `respawn_guarded blocker_auth` keeps appearing in its Events, `block` then `unblock` the card to clear the old usage-limit error (see `om-standup`). When the work needs extra steps (a `main` merge, decisions Nick just made), post them as a card comment first so the respawned worker picks them up.
 - **"Has the steward picked up MR X?"** Search every board, archived cards included, before saying no: `for b in default takeoff; do hermes kanban --board $b list --archived --json; done`, and grep for the MR iid. Project MRs live on the project board, not `default`, so a default-only check misses them.
 - `hermes kanban show` truncates long block reasons and worker output. Read them in full from the board's SQLite: `sqlite3 ~/.hermes/kanban/boards/<board>/kanban.db "select kind,payload from task_events where task_id='<id>' and kind in ('blocked','commented') order by id desc limit 3"` and `select author,body from task_comments where task_id='<id>'`.
 - **"Where is the AI review feedback?"** A clean review posts nothing to GitLab, so its findings and open questions exist only in the card's block reason. Say so, and separate them from other AI reviewers' MR notes (another engineer's review-team coverage note, the company review bot), noting which commit each one reviewed.
+- **Open-thread counts.** Count every resolvable discussion that isn't resolved, summary comments included ("LGTM with minor nits" is resolvable), so your number matches GitLab's "N of M resolved". Filing summaries as plain notes makes you report 0 open when GitLab shows one.
+- **No open sync card but the MR conflicts with `main`.** The check makes one on its next run (GitLab's `has_conflicts` can lag a few minutes after a push). Make one by hand only when it can't, for example to add Nick's authorization for a hand-written conflict:
+  1. List the MR's cards (`--archived` included) and copy the body of its latest `mr-steward:sync` card: `sqlite3 ~/.hermes/kanban/boards/<board>/kanban.db "select body from tasks where id='<old>'"`, plus its `workspace_kind, branch_name, project_id, skills`.
+  2. Swap in the current `origin/main` SHA, a new throwaway branch `mr-steward/<repo>-<iid>-sync-<sha10>`, and a merge message naming the reason.
+  3. If the conflict is in a hand-written file, append a section headed "Nick's authorization for this conflict" with the exact resolution, the checks, and "any other conflict blocks the card". Without it, the implementer correctly blocks.
+  4. `hermes kanban --board <board> create "<title>" --body-file <file> --assignee work-implementer --skill mr-steward --project <id> --workspace worktree --branch <branch>`.
+  Write the body with `write_file`, not a heredoc or `sed` in the shell command: the body contains `git push origin HEAD:<branch>` and `main`, which trips Nick's push deny rule when it appears in command text.
+- **Shared restart-token conflicts** (e.g. `qxo.com/sync-hash` in the gateway `values.yaml`). Every route or auth ConfigMap change bumps one value, so two MRs touching the gateway always conflict there. Resolve by keeping every dated comment from both sides in date order and setting one new value that names both changes. It's a one-line fix, but it's hand-written, so it needs the authorization section above.
+- **Explaining options.** Each option's reason must stand on its own and match what the option actually changes. Don't justify an option with the state of a sibling MR ("the gateway route hasn't merged yet"): sibling MRs are expected to merge, so plan as if they have.
 - **"Who added these reviewers?"** The check adds sole code owners under Nick's account, so GitLab's system notes show Nick. Unexpected code-owner sections usually mean the branch's diff against its target grew, e.g. a merge that pulled a newer `main` into a stacked branch whose parent is behind. Check the changed-file count before picking reviewers; syncing the parent with `main` or retargeting after the parent merges removes those sections, and their reviewer-question cards can be closed instead of answered.
 
 ## Never
 
 - Approve or merge an MR, or set the reviewer state to approved.
-- Push to someone else's branch.
-- Rebase or force-push. Merging a target branch in happens only on a sync card.
+- Write a teammate's change for them. When Nick asks to answer an author's question ("fix here or follow-up?"), post the answer as a comment naming what to change, and stop: no worktree, patch or branch on their MR.
+- Push to someone else's branch, unless the card body states Nick's explicit authorization for that card. A sync on a teammate's branch whose conflict is not additive (main replaced an API or schema the branch builds on) is rework for the author: block with the conflicting files, what changed, and a recommendation, never rewrite their feature.
+- Rebase or force-push. A target branch is merged in only on a sync card or by a card's "Before publishing" step.
 - Create or retry a pipeline; pipelines come only from pushes.
 - Resolve a human's blocking thread, or one disputing a defect, when you disagreed with it and changed nothing.

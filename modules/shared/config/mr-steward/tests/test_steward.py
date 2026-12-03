@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mr_steward.board import Card, NewCard  # noqa: E402
 from mr_steward.forge import GitLab, _concat_json  # noqa: E402
+from mr_steward.publish import parse_plan, publish  # noqa: E402
 from mr_steward.steward import Settings, Steward, jira_key  # noqa: E402
 
 ME = "nick"
@@ -44,7 +45,7 @@ class FakeGitLab:
 
     def __init__(self, mine=(), reviews=(), discussions=None, versions=None, mrs=None, branches=None,
                  compare=None, merged=None, pipelines=None, jobs=None, blocks=None, approvals=None,
-                 reviewers=None, head=None, others=()):
+                 reviewers=None, head=None, others=(), approved=None):
         self.mine, self.reviews = list(mine), list(reviews)
         self.discussions = discussions or {}
         self.versions = versions or {}
@@ -59,6 +60,7 @@ class FakeGitLab:
         self.reviewer_list = reviewers or {}  # iid -> [(id, user)]
         self.head = head or {}  # iid -> head_pipeline json
         self.others = list(others)  # open MRs by other authors
+        self.approved = approved or {}  # iid -> [username] who approved
         self.writes = []  # (method, path, fields)
 
     def __call__(self, path, method="GET", fields=None, paginate=True):
@@ -98,6 +100,8 @@ class FakeGitLab:
             return self.pipelines.get(iid, [])[:1]
         if path.endswith("/blocks"):
             return [{"blocking_merge_request": {"id": g}} for g in self.blocks.get(iid, [])]
+        if path.endswith("/approvals"):
+            return {"approved_by": [{"user": {"username": u}} for u in self.approved.get(iid, [])]}
         if path.endswith("/approval_state"):
             return {"rules": [{"rule_type": "any_approver", "name": "All Members", "eligible_approvers": []}] + [
                 {"rule_type": "code_owner", "name": pat, "eligible_approvers": [{"id": i, "username": u} for i, u in who]}
@@ -167,6 +171,9 @@ class FakeBoard:
     def last_comment_at(self, board, card_id, prefix):
         stamps = [t for t, body in self.comments.get(card_id, []) if body.startswith(prefix)]
         return max(stamps) if stamps else None
+
+    def comment_bodies(self, board, card_id):  # oldest first
+        return [body for _, body in self.comments.get(card_id, [])]
 
     def comment(self, board, card_id, text):
         self.comments.setdefault(card_id, []).append((self.now, text))
@@ -728,6 +735,161 @@ class Reviewers(unittest.TestCase):
         _, board, gl = self._run([("/features/takeoff-feature/", [(1, ME)]), ("/pnpm-lock.yaml", [])])
         self.assertEqual(gl.writes, [])
         self.assertEqual(board.created, [])
+
+
+class ConflictSync(unittest.TestCase):
+    def _conflicting(self, approved_by=()):
+        return FakeGitLab(mine=[{**mr_json(1, ME, **P57), "has_conflicts": True}], branches={"main": "m1"},
+                          approved={1: list(approved_by)})
+
+    def test_trunk_mr_that_conflicts_gets_a_sync_card(self):
+        gl, board = self._conflicting(), FakeBoard()
+        lines = run(gl, board)
+        [card] = created_of(board, "sync")
+        self.assertEqual(card.title, "TAK-57 repo!1 sync with main")
+        self.assertIn("it conflicts with main", card.body)
+        self.assertEqual(card.idempotency_key, f"mr-steward:sync:{REPO}!1:main:m1")
+        self.assertFalse(card.blocked)
+        self.assertTrue(any("sync card for group/repo!1" in l for l in lines))
+        self.assertEqual(run(gl, board), [])
+        no_forbidden_writes(self, gl)
+
+    def test_sync_on_an_approved_mr_waits_for_nick(self):
+        gl, board = self._conflicting(approved_by=["max"]), FakeBoard()
+        lines = run(gl, board)
+        [card] = created_of(board, "sync")
+        self.assertTrue(card.blocked)
+        self.assertIn("@max", card.body)
+        self.assertTrue(any("blocked for Nick" in l for l in lines))
+
+    def test_stacked_sync_on_an_approved_mr_waits_for_nick(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME, **P57), mr_json(2, ME, **C58)], blocks={2: [1001]},
+                        branches={"feat/TAK-57-api": "aaa111"}, compare={("feat/TAK-58-store", "feat/TAK-57-api"): 1},
+                        approved={2: ["james"]})
+        board = FakeBoard()
+        run(gl, board)
+        [card] = created_of(board, "sync")
+        self.assertTrue(card.blocked)
+
+    def test_round_card_merges_the_target_before_pushing(self):
+        gl = FakeGitLab(mine=[mr_json(1, ME)], discussions={1: [{"id": "d1", "notes": [note(1, "bob")]}]})
+        board = FakeBoard()
+        run(gl, board)
+        [(_, _, card)] = board.created
+        self.assertIn("git merge --no-ff origin/main", card.body)
+        self.assertNotIn("never merge another branch in", card.body)
+
+
+T1_EPOCH = 1795176000.0  # T1
+
+
+class RoundTiming(unittest.TestCase):
+    def _gl(self, at, system=()):
+        gl = FakeGitLab(mine=[mr_json(1, ME)], discussions={1: [{"id": "d1", "notes": [note(1, "bob", at=at)]}]})
+        for body in system:
+            gl.discussions[1].append({"id": "s", "notes": [note(50, "bob", body, at=at, system=True, resolvable=False)]})
+        return gl
+
+    def _run_at(self, gl, now):
+        board = FakeBoard()
+        Steward(SETTINGS, GitLab(ME, gl), board, clock=lambda: now).run()
+        return board
+
+    def test_round_waits_while_the_reviewer_is_still_commenting(self):
+        board = self._run_at(self._gl(T1), T1_EPOCH + 600)  # ten minutes after the comment
+        self.assertEqual(board.created, [])
+        board = self._run_at(self._gl(T1, system=["approved this merge request"]), T1_EPOCH + 600)
+        self.assertEqual(len(board.created), 1)  # an approval also ends the review
+
+    def test_round_starts_once_the_reviewer_has_been_quiet(self):
+        board = self._run_at(self._gl(T1), T1_EPOCH + 1800)
+        self.assertEqual(len(board.created), 1)
+
+    def test_submitted_review_starts_the_round_at_once(self):
+        board = self._run_at(self._gl(T1, system=["requested changes"]), T1_EPOCH + 60)
+        self.assertEqual(len(board.created), 1)
+
+
+PLAN = """mr-steward reply plan
+- d1: class=blocking, resolve=yes, fix=abc123
+  Fixed in abc123.
+  The test now covers it.
+- d2: class=question, resolve=no, fix=none
+  This is the existing behaviour; see foo.ts:12.
+- d3: class=nit, resolve=yes, fix=deferred:TAK-99
+  Moved to TAK-99 so this approved MR isn't pushed again.
+- s1: class=question, resolve=yes, fix=none
+  (no reply) Bot summary.
+
+Checks: all pass.
+"""
+ROUND = f"<!-- mr-steward:round {REPO}!1 n=1 -->\nthe newest unanswered note was `7` when"
+
+
+class Publish(unittest.TestCase):
+    def _setup(self, plan=PLAN, d1_notes=None):
+        gl = FakeGitLab(mine=[mr_json(1, ME)], discussions={1: [
+            {"id": "d1", "notes": d1_notes or [note(5, "bob", "null check missing")]},
+            {"id": "d2", "notes": [note(6, "carol", "why this way?")]},
+            {"id": "d3", "notes": [note(7, "max", "nit: rename x\nmore")]},
+            {"id": "s1", "notes": [note(4, "bot", "summary", resolvable=False)]},
+        ]})
+        board = FakeBoard()
+        cid = board.add("takeoff", "TAK-57 repo!1 feedback round 1", ROUND, "review")
+        board.comment("takeoff", cid, "an older comment")
+        if plan:
+            board.comment("takeoff", cid, plan)
+        return gl, board, cid
+
+    def _publish(self, gl, board, cid):
+        return publish(GitLab(ME, gl), board, "takeoff", cid, ME)
+
+    def test_posts_replies_resolves_and_files_deferred_nits(self):
+        gl, board, cid = self._setup()
+        out = self._publish(gl, board, cid)
+        self.assertEqual(out.errors, [])
+        posts = gl.wrote("POST", "/notes")
+        self.assertEqual([w[1].split("/discussions/")[1] for w in posts], ["d1/notes", "d2/notes", "d3/notes"])
+        self.assertEqual(posts[0][2], [("body", "Fixed in abc123.\nThe test now covers it.")])
+        self.assertEqual([w[1].rsplit("/", 1)[1] for w in gl.wrote("PUT", "/discussions/")], ["d1", "d3"])
+        [(_, fid, card)] = board.created
+        self.assertEqual(out.followup, fid)
+        self.assertTrue(card.blocked)
+        self.assertIsNone(card.assignee)
+        self.assertIn("TAK-99", card.title)
+        self.assertIn("#note_7", card.body)
+        self.assertIn("@max: nit: rename x", card.body)
+        no_forbidden_writes(self, gl)
+
+    def test_rerun_skips_what_already_landed(self):
+        gl, board, cid = self._setup(d1_notes=[note(5, "bob", resolved=True), note(20, ME, "Fixed", resolved=True)])
+        out = self._publish(gl, board, cid)
+        self.assertNotIn("d1", out.posted)
+        self.assertNotIn("d1", out.resolved)
+        self._publish(gl, board, cid)
+        self.assertEqual(len(board.created), 1)  # one follow-up card per round
+
+    def test_reply_from_an_earlier_round_does_not_count(self):
+        gl, board, cid = self._setup(d1_notes=[note(5, "bob"), note(6, ME, "old answer"), note(7, "bob", "still no")])
+        self.assertIn("d1", self._publish(gl, board, cid).posted)
+
+    def test_unknown_thread_fails_and_files_nothing(self):
+        gl, board, cid = self._setup(plan=PLAN.replace("- d2:", "- dX:"))
+        out = self._publish(gl, board, cid)
+        self.assertEqual(out.errors, [f"dX: no such thread on {REPO}!1"])
+        self.assertEqual(board.created, [])
+
+    def test_missing_plan_fails(self):
+        gl, board, cid = self._setup(plan=None)
+        self.assertTrue(self._publish(gl, board, cid).errors)
+        self.assertEqual(gl.writes, [])
+
+    def test_plan_parsing(self):
+        [a, b, c, d] = parse_plan(PLAN)
+        self.assertEqual((a.thread, a.kind, a.resolve, a.reply), ("d1", "blocking", True, "Fixed in abc123.\nThe test now covers it."))
+        self.assertFalse(b.resolve)
+        self.assertEqual(c.deferred_to, "TAK-99")
+        self.assertIsNone(d.reply)
 
 
 if __name__ == "__main__":

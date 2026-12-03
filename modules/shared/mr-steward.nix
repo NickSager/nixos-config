@@ -4,7 +4,8 @@
 # The check is a script-only job (no model runs unless it creates or releases a
 # card). Hermes only runs cron scripts that live under ~/.hermes/scripts, so the
 # tested package is copied there on activation rather than symlinked. The worker
-# instructions are the `mr-steward` skill, installed by skills.nix.
+# instructions are the `mr-steward` skill, installed by skills.nix. A round
+# card's reviewer runs mr-steward-publish.py to post its reply plan.
 #
 # Activation installs the script only. The cron job itself is created by hand on
 # the machines that should run it, and lives in ~/.hermes/cron/jobs.json, which
@@ -64,7 +65,7 @@ let
     chmod -R u+w src
     (cd src && python3 -m unittest discover -s tests)
     mkdir -p $out
-    cp -R src/mr_steward src/mr-steward-check.py $out/
+    cp -R src/mr_steward src/mr-steward-check.py src/mr-steward-publish.py $out/
     find $out -name __pycache__ -prune -exec rm -r {} +
   '';
 in
@@ -76,6 +77,7 @@ in
     cp -R ${package}/mr_steward "$dest/mr_steward"
     chmod -R u+w "$dest/mr_steward"
     install -m 0644 ${package}/mr-steward-check.py "$dest/mr-steward-check.py"
+    install -m 0644 ${package}/mr-steward-publish.py "$dest/mr-steward-publish.py"
     install -m 0644 ${settingsFile} "$dest/mr_steward/settings.json"
   '';
 }
