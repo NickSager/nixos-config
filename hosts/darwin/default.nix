@@ -12,6 +12,7 @@ let
     SSL_CERT_FILE = canonicalBundle;
     REQUESTS_CA_BUNDLE = canonicalBundle;
     NODE_EXTRA_CA_CERTS = canonicalBundle;
+    CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE = canonicalBundle;
   };
 in
 {
@@ -47,6 +48,11 @@ in
 
   security.pki.certificateFiles = additionalCertificates;
   launchd.user.envVariables = runtimeTrustEnvironment;
+  # launchctl setenv above only lasts until logout/reboot, and home-manager's
+  # session vars reach zsh only. Hermes snapshots its terminal env from
+  # `bash -l`, which reads /etc/profile -> set-environment, so export the trust
+  # vars there too or agent shells lose them (gcloud CERTIFICATE_VERIFY_FAILED).
+  environment.variables = runtimeTrustEnvironment;
   home-manager.extraSpecialArgs = {
     inherit runtimeTrustEnvironment;
     caBundle = config.environment.etc."ssl/certs/ca-certificates.crt".source;
