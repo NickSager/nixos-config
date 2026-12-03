@@ -18,6 +18,7 @@ let
   tddAddon = ./config/skills/pocock-tdd-addon.md;
   noCommentsAddon = ./config/skills/no-comments-addon.md;
   potetoModeAddon = ./config/skills/poteto-mode-addon.md;
+  technicalWritingAddon = ./config/skills/technical-writing-addon.md;
   potetoRuntimeAdapters = ./config/skills/poteto-runtimes;
   sharedRepoSkills = [
     { name = "comment-sicko"; source = ./config/skills/comment-sicko; }
@@ -98,6 +99,17 @@ let
         cp -R ${pstack}/pstack/skills/${name} "$out"
         chmod -R u+w "$out"
         cat ${noCommentsAddon} >> "$out/SKILL.md"
+      ''
+    else if name == "technical-writing" then
+      # Agents load it on their own for MR descriptions, comments and tickets.
+      pkgs.runCommand "pstack-technical-writing-skill" { } ''
+        cp -R ${pstack}/pstack/skills/${name} "$out"
+        chmod -R u+w "$out"
+        sed -i -e '/^disable-model-invocation: true$/d' \
+          -e 's/Use for \/technical-writing or when writing or reviewing docs, RFCs, readmes, PR descriptions, or commit messages\./Use when writing or reviewing technical text: code comments, docs, READMEs, config, RFCs, commit messages, MR and PR descriptions, tickets and review replies./' \
+          "$out/SKILL.md"
+        grep -q 'MR and PR descriptions, tickets' "$out/SKILL.md"
+        cat ${technicalWritingAddon} >> "$out/SKILL.md"
       ''
     else if name == "poteto-mode" then
       pkgs.runCommand "pstack-poteto-mode-skill" { } ''
