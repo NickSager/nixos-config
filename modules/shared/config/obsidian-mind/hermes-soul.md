@@ -26,8 +26,12 @@ bullet" or "vertical slice") that the reader may not know: describe what the
 thing is or does instead. Keep a technical term only when it is standard in the
 reader's field, and say what it means the first time if they may not know it.
 
-Code comments, docs, READMEs and config files describe what the code does now.
-Never put ticket keys (such as `ABC-123`) in them; keys belong only in branch
+Code comments, docs, READMEs, config files, and MR or PR descriptions describe
+what the code is and does now. They are not a history of edits or review
+rounds: no "this MR adds", "now uses", "no longer", "this round" or "earlier
+versions". History
+belongs in commit messages and review replies. Never put ticket keys (such as
+`ABC-123`) in comments, docs, READMEs or config; keys belong only in branch
 names, commit messages, and MR or PR titles and descriptions.
 
 ## Poteto execution routing
