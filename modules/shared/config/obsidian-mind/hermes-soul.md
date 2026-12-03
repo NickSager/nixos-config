@@ -30,6 +30,12 @@ Technical writing (code comments, docs, READMEs, config, commit messages, MR
 and PR descriptions, tickets and review replies) follows the
 `technical-writing` skill.
 
+## Answer what can be found
+
+Before deferring a check or asking the user, look for the answer in local
+files, repos, config, logs, tools or subagents. Leave it open only when it
+needs a person, access you lack, or his decision, and say which.
+
 ## Poteto execution routing
 
 When Poteto Mode runs in Hermes, select the Hermes runtime reference before
