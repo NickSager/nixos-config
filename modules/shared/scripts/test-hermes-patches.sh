@@ -16,8 +16,8 @@ run() {  # run <case> <expected-state> <setup-fn>
 }
 commit() { git -c user.name=t -c user.email=t@t commit -qam "$1"; }
 noop() { :; }
-already() { git apply "$here/voice-close-mic-on-stop.patch"; }
-upstream_fixed() { git apply "$here/voice-close-mic-on-stop.patch"; commit fixed; }
+already() { git apply "$here/voice-reopen-mic-per-recording.patch"; }
+upstream_fixed() { git apply "$here/voice-reopen-mic-per-recording.patch"; commit fixed; }
 upstream_changed() { sed -i '' '/The stream stays open for the lifetime of the recorder/d' tools/voice_mode.py; commit changed; }
 conflicting() { sed -i '' 's/wav_path = self._stop_capture()/wav_path = self._capture_done()/' tools/voice_mode.py; commit conflict; }
 

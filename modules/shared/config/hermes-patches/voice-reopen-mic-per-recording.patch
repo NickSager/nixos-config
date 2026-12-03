@@ -1,8 +1,8 @@
 diff --git a/tests/tools/test_voice_mode.py b/tests/tools/test_voice_mode.py
-index 5688431246..091dd5573f 100644
+index 5688431246..9ddee44184 100644
 --- a/tests/tools/test_voice_mode.py
 +++ b/tests/tools/test_voice_mode.py
-@@ -467,9 +467,26 @@ class TestAudioRecorderCancel:
+@@ -467,9 +467,41 @@ class TestAudioRecorderCancel:
  
          assert recorder.is_recording is False
          assert recorder._frames == []
@@ -29,14 +29,44 @@ index 5688431246..091dd5573f 100644
 +        recorder.start()
 +        assert recorder._stream is not None and recorder._stream is not first
 +        assert mock_sd.InputStream.call_count == 2
++
++    def test_each_recording_reloads_the_device_list_before_opening(self, mock_sd):
++        calls = []
++        mock_sd._terminate.side_effect = lambda: calls.append("terminate")
++        mock_sd._initialize.side_effect = lambda: calls.append("initialize")
++        mock_sd.InputStream.side_effect = lambda **_: calls.append("open") or MagicMock()
++
++        from tools.voice_mode import AudioRecorder
++
++        recorder = AudioRecorder()
++        recorder.start()
++        recorder.stop()
++        recorder.start()
++
++        assert calls == ["terminate", "initialize", "open"] * 2
  
  # ============================================================================
  # transcribe_recording
 diff --git a/tools/voice_mode.py b/tools/voice_mode.py
-index d48c4d636e..8f7e58af7a 100644
+index d48c4d636e..736ae274dd 100644
 --- a/tools/voice_mode.py
 +++ b/tools/voice_mode.py
-@@ -875,8 +875,9 @@ class AudioRecorder(_RecorderBase):
+@@ -846,6 +846,14 @@ class AudioRecorder(_RecorderBase):
+             self._peak_rms = 0
+             self._current_rms = 0
+             self._on_silence_stop = on_silence_stop
++        if self._stream is None:
++            # PortAudio snapshots the device list and the default input when it
++            # initializes, so a long-lived process keeps recording from a device
++            # macOS has since replaced (a lid-closed MacBook mic yields only
++            # zeros). Reinitialize so each recording opens today's default input.
++            with suppress(Exception):
++                sd._terminate()
++                sd._initialize()
+         self._sample_rate = _default_input_samplerate(sd)
+         self._ensure_stream()
+         self._open_live_session(self._sample_rate)
+@@ -875,8 +883,9 @@ class AudioRecorder(_RecorderBase):
              logger.warning("Audio stream close timed out after %.1fs — forcing ahead", timeout)
  
      def stop(self) -> Optional[str]:
@@ -47,7 +77,7 @@ index d48c4d636e..8f7e58af7a 100644
          _park_live_session(wav_path, self._detach_live())
          return wav_path
  
-@@ -913,8 +914,9 @@ class AudioRecorder(_RecorderBase):
+@@ -913,8 +922,9 @@ class AudioRecorder(_RecorderBase):
              live.cancel()
  
      def cancel(self) -> None:

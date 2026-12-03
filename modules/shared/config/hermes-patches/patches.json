@@ -1,8 +1,8 @@
 [
   {
-    "name": "voice-close-mic-on-stop",
-    "file": "voice-close-mic-on-stop.patch",
-    "why": "AudioRecorder keeps the microphone open between recordings, so the macOS mic indicator stays on until the gateway restarts. The patch closes the stream on every stop and cancel.",
+    "name": "voice-reopen-mic-per-recording",
+    "file": "voice-reopen-mic-per-recording.patch",
+    "why": "Upstream AudioRecorder opens the microphone once and keeps it for the life of the process. That keeps the macOS mic indicator on, and because PortAudio reads the device list only at startup, a change of default input (closing the MacBook lid mutes its mic) leaves Hermes recording zeros so voice mode reports no speech. The patch closes the stream on every stop and cancel, and reloads PortAudio's device list before each recording.",
     "needed_while": {
       "path": "tools/voice_mode.py",
       "text": "The stream stays open for the lifetime of the recorder"
