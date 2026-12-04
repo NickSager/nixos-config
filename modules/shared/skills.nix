@@ -30,7 +30,6 @@ let
   hermesRepoSkills = [
     { name = "code-review-tuicr"; source = ./config/skills/code-review-tuicr; }
     { name = "implement-tickets"; source = ./config/skills/implement-tickets; }
-    { name = "orchestrate-tickets"; source = ./config/skills/orchestrate-tickets; }
     { name = "mr-steward"; source = ./config/skills/mr-steward; }
     { name = "ticket-workflow-orchestration"; source = ./config/skills/ticket-workflow-orchestration; }
   ];
