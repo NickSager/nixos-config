@@ -1,0 +1,54 @@
+--- a/src/client/shell/overlay_input.rs
++++ b/src/client/shell/overlay_input.rs
+@@ -763,6 +763,40 @@
+                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                     navigator.query.clear();
+                     navigator.filter = Some(filter);
++                    navigator.selected = None;
++                }
++                outcome.repaint = true;
++                return;
++            }
++            if code == KeyCode::Char('x') && modifiers.is_empty() {
++                let target = self.overlay.as_ref().and_then(|overlay| match overlay {
++                    ClientShellOverlay::Navigator(navigator) => {
++                        let rows = render::client_navigator_rows(
++                            &self.endpoints,
++                            &self.active_endpoint_id,
++                            navigator,
++                        );
++                        super::aggregate_navigation::selected_navigator_target(&rows, navigator)
++                    }
++                    _ => None,
++                });
++                // Close requests go to the attached endpoint, so skip other machines' rows.
++                match target {
++                    Some(ClientNavigatorTarget::Workspace {
++                        endpoint_id,
++                        workspace_id,
++                    }) if endpoint_id == self.active_endpoint_id => {
++                        self.request_workspace_close(workspace_id, None, outcome);
++                    }
++                    Some(ClientNavigatorTarget::Pane {
++                        endpoint_id,
++                        pane_id,
++                    }) if endpoint_id == self.active_endpoint_id => {
++                        self.request_pane_close(pane_id, outcome);
++                    }
++                    _ => {}
++                }
++                if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
+                     navigator.selected = None;
+                 }
+                 outcome.repaint = true;
+--- a/src/client/shell/overlays.rs
++++ b/src/client/shell/overlays.rs
+@@ -1029,7 +1029,7 @@
+         if n.search_focused {
+             " search type · move ↑↓/ctrl+n/p · open enter · back esc"
+         } else {
+-            " ↑↓/j/k rows · ←→ workspace · / search · a/b/w/i/d filter · enter open · esc close"
++            " ↑↓/j/k rows · ←→ workspace · / search · a/b/w/i/d filter · x close · enter open · esc close"
+         },
+         Style::default().fg(p.overlay0).bg(p.panel_bg),
+     );
