@@ -16,6 +16,7 @@
 let
   mindIntegration = pkgs.callPackage ./mind-agent-integration.nix { };
   tddAddon = ./config/skills/pocock-tdd-addon.md;
+  codeReviewAddon = ./config/skills/pocock-code-review-addon.md;
   noCommentsAddon = ./config/skills/no-comments-addon.md;
   potetoModeAddon = ./config/skills/poteto-mode-addon.md;
   technicalWritingAddon = ./config/skills/technical-writing-addon.md;
@@ -77,6 +78,12 @@ let
                 cp -R ${upstream} "$out"
                 chmod -R u+w "$out"
                 cat ${tddAddon} >> "$out/SKILL.md"
+              ''
+            else if sourceName == "code-review" then
+              pkgs.runCommand "pocock-code-review-skill" { } ''
+                cp -R ${upstream} "$out"
+                chmod -R u+w "$out"
+                cat ${codeReviewAddon} >> "$out/SKILL.md"
               ''
             else
               upstream;
