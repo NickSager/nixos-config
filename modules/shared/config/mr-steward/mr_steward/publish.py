@@ -77,7 +77,7 @@ def _replied(thread: Thread, me: str, base: int) -> bool:
 
 def publish(forge: Forge, board: Board, board_name: str, card_id: str, me: str) -> Outcome:
     out = Outcome()
-    card = next((c for c in board.cards(board_name) if c.id == card_id), None)
+    card = board.card(board_name, card_id)
     if card is None:
         out.errors.append(f"no card {card_id} on board {board_name}")
         return out

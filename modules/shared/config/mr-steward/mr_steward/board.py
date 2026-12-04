@@ -38,8 +38,14 @@ class NewCard:
     blocked: bool = False  # create straight into Blocked: a question for Nick, no worker run
 
 
+def _card(task: dict) -> Card:
+    return Card(task["id"], task["title"], task.get("body") or "", task["status"],
+                task.get("branch_name"), task.get("workspace_path"))
+
+
 class Board(Protocol):
     def cards(self, board: str) -> list[Card]: ...
+    def card(self, board: str, card_id: str) -> Card | None: ...
     def parked_at(self, board: str, card_id: str) -> float | None: ...
     def create(self, board: str, card: NewCard) -> str: ...
     def unblock(self, board: str, card_id: str, reason: str) -> None: ...
@@ -65,9 +71,17 @@ class HermesBoard:
     def cards(self, board: str) -> list[Card]:
         if board not in self._cache:
             raw = json.loads(self._run(board, "list", "--archived", "--json"))
-            self._cache[board] = [Card(t["id"], t["title"], t.get("body") or "", t["status"],
-                                       t.get("branch_name"), t.get("workspace_path")) for t in raw]
+            self._cache[board] = [_card(t) for t in raw]
         return self._cache[board]
+
+    def card(self, board: str, card_id: str) -> Card | None:
+        """One card by id. Uses `show`, which only reads: a Kanban worker's shell may not write
+        the board, and `list` writes before it lists (it moves cards whose parents finished to Ready)."""
+        try:
+            t = self._show(board, card_id)["task"]
+        except subprocess.CalledProcessError:
+            return None
+        return _card(t)
 
     def _show(self, board: str, card_id: str) -> dict:
         return json.loads(self._run(board, "show", card_id, "--json"))

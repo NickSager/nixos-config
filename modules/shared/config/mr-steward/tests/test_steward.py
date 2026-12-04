@@ -142,6 +142,9 @@ class FakeBoard:
     def cards(self, board):
         return list(self.boards.get(board, []))
 
+    def card(self, board, card_id):
+        return next((c for c in self.boards.get(board, []) if c.id == card_id), None)
+
     def parked_at(self, board, card_id):
         return self.parked.get(card_id)
 
@@ -856,6 +859,12 @@ class Publish(unittest.TestCase):
         self.assertIn("#note_7", card.body)
         self.assertIn("@max: nit: rename x", card.body)
         no_forbidden_writes(self, gl)
+
+    def test_publishes_where_listing_the_board_fails(self):
+        # A Kanban worker's shell can't run `kanban list`, which writes before listing.
+        gl, board, cid = self._setup()
+        board.cards = lambda name: self.fail("publish listed the board")
+        self.assertEqual(self._publish(gl, board, cid).errors, [])
 
     def test_rerun_skips_what_already_landed(self):
         gl, board, cid = self._setup(d1_notes=[note(5, "bob", resolved=True), note(20, ME, "Fixed", resolved=True)])
