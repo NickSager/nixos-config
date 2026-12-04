@@ -374,6 +374,26 @@ let name = "Nick Sager";
           mods = "Control|Alt";
           chars = builtins.fromJSON ''"\u001b[93;7u"'';
         }
+        {
+          key = "H";
+          mods = "Alt";
+          chars = builtins.fromJSON ''"\u001b[104;3u"'';
+        }
+        {
+          key = "J";
+          mods = "Alt";
+          chars = builtins.fromJSON ''"\u001b[106;3u"'';
+        }
+        {
+          key = "K";
+          mods = "Alt";
+          chars = builtins.fromJSON ''"\u001b[107;3u"'';
+        }
+        {
+          key = "L";
+          mods = "Alt";
+          chars = builtins.fromJSON ''"\u001b[108;3u"'';
+        }
       ];
 
       colors = {

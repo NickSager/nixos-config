@@ -7,6 +7,10 @@ previous_tab = ["prefix+p", "ctrl+alt+h"]
 next_tab = ["prefix+n", "ctrl+alt+l"]
 previous_agent = "ctrl+alt+["
 next_agent = "ctrl+alt+]"
+focus_pane_left = ["prefix+h", "alt+h"]
+focus_pane_down = ["prefix+j", "alt+j"]
+focus_pane_up = ["prefix+k", "alt+k"]
+focus_pane_right = ["prefix+l", "alt+l"]
 
 [ui]
 agent_panel_sort = "spaces"
