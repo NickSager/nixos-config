@@ -20,6 +20,7 @@ from .board import Board, Card, NewCard
 from .branches import REVIEW_REF, LocalBranch, Repo, decide, owner
 from .forge import Forge, MergeRequest, OwnerRule, Pipeline, Thread
 from .notify import Notifier
+from .publish import DEFERRED, deferred_followup, followup_key, latest_plan
 
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-(\d+)\b")
 
@@ -254,7 +255,7 @@ with `reviewer="{route.reviewer}"`. The reviewer reviews `origin/{mr.source_bran
 
 **Reviewer, on approval** (idempotently, in this order, then complete the card): push as above; then
 `python3 ~/.hermes/scripts/mr-steward-publish.py`, which posts every reply in the latest reply plan, resolves the
-threads it marks resolve=yes, and files deferred nits on a blocked follow-up card (it reads this card from
+threads it marks resolve=yes (it reads this card from
 `HERMES_KANBAN_BOARD` and `HERMES_KANBAN_TASK`; pass `--board {route.board} --card <this card's id>` otherwise);
 then {record}. If the script exits non-zero, fix what it names and run it again; it skips what is already done.
 Never post or resolve threads by hand.
@@ -413,6 +414,7 @@ class Steward:
         self.close_finished_reviews()
         self.announce_ready_reviews()
         self.feedback_rounds()
+        self.deferred_followups()
         self.stacks()
         self.pipelines()
         self.code_owner_reviewers()
@@ -532,6 +534,27 @@ class Steward:
                 branch=f"mr-steward/{slug(mr)}-{mr.iid}-n{newest}",
             )
             self._create(route.board, new, f"create feedback round {n} for {mr.ref} on {route.board} ({len(todo)} threads)")
+
+    def deferred_followups(self) -> None:
+        """File the blocked follow-up card for a finished round's deferred nits. The round's
+        reviewer can't: its shell may not write to the board."""
+        for mr in self._mine():
+            route = self.settings.route(mr)
+            cards = self.board.cards(route.board)
+            threads: dict[str, Thread] | None = None
+            for card in round_cards(cards, mr.ref):
+                key = followup_key(mr.ref, card.id)
+                if card.status not in ("done", "archived") or has_key(cards, key):
+                    continue
+                plan = latest_plan(self.board.comment_bodies(route.board, card.id))
+                if plan is None or f"fix={DEFERRED}" not in plan:
+                    continue
+                if threads is None:
+                    threads = {t.id: t for t in self.forge.threads(mr)}
+                new = deferred_followup(mr, card.id, plan, threads)
+                if new is not None:
+                    new = replace(new, body=new.body + key_mark(key))
+                    self._create(route.board, new, f"file deferred nits from {card.id} ({mr.ref}) on {route.board}")
 
     def _reviewer_still_writing(self, threads: list[Thread], todo: list[Thread]) -> bool:
         """True while the newest comment is recent and its author hasn't submitted their review."""

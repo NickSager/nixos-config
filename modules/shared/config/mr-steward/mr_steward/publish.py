@@ -1,9 +1,10 @@
 """Publish a feedback round's reply plan to GitLab in one step.
 
-The round's reviewer runs this after pushing. It posts each planned reply,
-resolves each thread the plan resolves, and files deferred nits on a blocked
-follow-up card. Every step is safe to repeat: a reply already posted in this
-round is skipped, and the follow-up card is created once per round card.
+The round's reviewer runs this after pushing. It posts each planned reply and
+resolves each thread the plan resolves. Every step is safe to repeat: a reply
+already posted in this round is skipped. It only reads the board, because it runs
+in a Kanban worker's shell, which may not write there; the hourly check files the
+follow-up card for deferred nits once the round card is done.
 """
 
 from __future__ import annotations
@@ -41,7 +42,6 @@ class PlanItem:
 class Outcome:
     posted: list[str] = field(default_factory=list)
     resolved: list[str] = field(default_factory=list)
-    followup: str | None = None
     errors: list[str] = field(default_factory=list)
 
 
@@ -94,9 +94,6 @@ def publish(forge: Forge, board: Board, board_name: str, card_id: str, me: str) 
     threads = {t.id: t for t in forge.threads(mr)}
     for item in items:
         _publish_item(forge, mr, item, threads.get(item.thread), me, int(base.group(1)), out)
-    deferred = [i for i in items if i.deferred_to]
-    if deferred and not out.errors:
-        out.followup = _file_followup(board, board_name, card_id, mr, deferred, threads)
     return out
 
 
@@ -116,10 +113,16 @@ def _publish_item(forge: Forge, mr: MergeRequest, item: PlanItem, thread: Thread
         out.errors.append(f"{thread.id}: {e}")
 
 
-def _file_followup(board: Board, board_name: str, card_id: str, mr: MergeRequest,
-                   deferred: list[PlanItem], threads: dict[str, Thread]) -> str:
-    """One blocked card per round listing the nits moved to follow-up tickets, so the
-    board, not only Jira, shows what was deferred and Nick sees it."""
+def followup_key(ref: str, card_id: str) -> str:
+    return f"mr-steward:followup:{ref}:{card_id}"
+
+
+def deferred_followup(mr: MergeRequest, card_id: str, plan: str, threads: dict[str, Thread]) -> NewCard | None:
+    """The blocked card listing a round's nits moved to follow-up tickets, so the board, not
+    only Jira, shows what was deferred and Nick sees it. None when the plan defers nothing."""
+    deferred = [i for i in parse_plan(plan) if i.deferred_to and i.thread in threads]
+    if not deferred:
+        return None
     keys = sorted({i.deferred_to or "" for i in deferred})
     lines = []
     for i in deferred:
@@ -136,11 +139,11 @@ Deferred nits (ticket, thread, comment):
 
 Nick: check each ticket exists and is worth doing, then complete this card. No worker runs it.
 """
-    return board.create(board_name, NewCard(
+    return NewCard(
         title=f"{', '.join(keys)} {mr.ref.split('/')[-1]}: deferred nits"[:200],
         body=body,
         assignee=None,
-        idempotency_key=f"mr-steward:followup:{mr.ref}:{card_id}",
+        idempotency_key=followup_key(mr.ref, card_id),
         skills=(),
         blocked=True,
-    ))
+    )

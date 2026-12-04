@@ -149,8 +149,8 @@ class FakeBoard:
         return self.parked.get(card_id)
 
     def create(self, board, card: NewCard):
-        for c in self.boards.get(board, []):
-            if card.idempotency_key in c.body:
+        for c in self.boards.get(board, []):  # like Hermes, an archived card's key is free again
+            if card.idempotency_key in c.body and c.status != "archived":
                 return c.id
         cid = self.add(board, card.title, card.body + f"\n<!-- key {card.idempotency_key} -->",
                        "blocked" if card.blocked else "ready")
@@ -843,7 +843,7 @@ class Publish(unittest.TestCase):
     def _publish(self, gl, board, cid):
         return publish(GitLab(ME, gl), board, "takeoff", cid, ME)
 
-    def test_posts_replies_resolves_and_files_deferred_nits(self):
+    def test_posts_replies_and_resolves_without_writing_the_board(self):
         gl, board, cid = self._setup()
         out = self._publish(gl, board, cid)
         self.assertEqual(out.errors, [])
@@ -851,13 +851,7 @@ class Publish(unittest.TestCase):
         self.assertEqual([w[1].split("/discussions/")[1] for w in posts], ["d1/notes", "d2/notes", "d3/notes"])
         self.assertEqual(posts[0][2], [("body", "Fixed in abc123.\nThe test now covers it.")])
         self.assertEqual([w[1].rsplit("/", 1)[1] for w in gl.wrote("PUT", "/discussions/")], ["d1", "d3"])
-        [(_, fid, card)] = board.created
-        self.assertEqual(out.followup, fid)
-        self.assertTrue(card.blocked)
-        self.assertIsNone(card.assignee)
-        self.assertIn("TAK-99", card.title)
-        self.assertIn("#note_7", card.body)
-        self.assertIn("@max: nit: rename x", card.body)
+        self.assertEqual(board.created, [])
         no_forbidden_writes(self, gl)
 
     def test_publishes_where_listing_the_board_fails(self):
@@ -871,8 +865,6 @@ class Publish(unittest.TestCase):
         out = self._publish(gl, board, cid)
         self.assertNotIn("d1", out.posted)
         self.assertNotIn("d1", out.resolved)
-        self._publish(gl, board, cid)
-        self.assertEqual(len(board.created), 1)  # one follow-up card per round
 
     def test_reply_from_an_earlier_round_does_not_count(self):
         gl, board, cid = self._setup(d1_notes=[note(5, "bob"), note(6, ME, "old answer"), note(7, "bob", "still no")])
@@ -888,6 +880,37 @@ class Publish(unittest.TestCase):
         gl, board, cid = self._setup(plan=None)
         self.assertTrue(self._publish(gl, board, cid).errors)
         self.assertEqual(gl.writes, [])
+
+    def _followups(self, board):
+        return [card for _, _, card in board.created if "deferred nits" in card.title]
+
+    def test_check_files_deferred_nits_once_the_round_is_done(self):
+        gl, board, cid = self._setup()
+        board._set("takeoff", cid, "done")
+        run(gl, board)
+        [card] = self._followups(board)
+        self.assertTrue(card.blocked)
+        self.assertIsNone(card.assignee)
+        self.assertIn("TAK-99", card.title)
+        self.assertIn("#note_7", card.body)
+        self.assertIn("@max: nit: rename x", card.body)
+        run(gl, board)
+        self.assertEqual(len(self._followups(board)), 1)
+
+    def test_archived_followup_is_not_filed_again(self):
+        gl, board, cid = self._setup()
+        board._set("takeoff", cid, "done")
+        run(gl, board)
+        [(_, fid, _)] = [c for c in board.created if "deferred nits" in c[2].title]
+        board._set("takeoff", fid, "archived")
+        board.created.clear()
+        run(gl, board)
+        self.assertEqual(self._followups(board), [])
+
+    def test_check_waits_while_the_round_is_open(self):
+        gl, board, _ = self._setup()
+        run(gl, board)
+        self.assertEqual(self._followups(board), [])
 
     def test_plan_parsing(self):
         [a, b, c, d] = parse_plan(PLAN)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Publish a feedback round card's reply plan to GitLab (run by the round's reviewer).
 
-Posts each planned reply, resolves each thread the plan resolves, and creates a
-blocked follow-up card for deferred nits. Safe to rerun. Exits non-zero, naming
+Posts each planned reply and resolves each thread the plan resolves. Safe to rerun.
+The hourly check files the follow-up card for deferred nits once the round is done. Exits non-zero, naming
 each failed thread, when anything did not land.
 """
 
@@ -36,8 +36,6 @@ def main() -> int:
                   settings.user)
     print(f"replies posted: {', '.join(out.posted) or 'none new'}")
     print(f"threads resolved: {', '.join(out.resolved) or 'none new'}")
-    if out.followup:
-        print(f"deferred nits filed on blocked card {out.followup}")
     for error in out.errors:
         print(f"FAILED {error}", file=sys.stderr)
     return 1 if out.errors else 0
