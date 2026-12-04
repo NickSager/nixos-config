@@ -1,20 +1,24 @@
 --- a/src/detect/mod.rs
 +++ b/src/detect/mod.rs
-@@ -450,47 +450,19 @@
+@@ -449,49 +449,40 @@
+     {
          return None;
      }
- 
+-
 -    // Recognize the captured installer bootstrap, not arbitrary Python source.
 -    // Both root literals must agree; reject escapes or quotes rather than parse Python.
 -    let rest = code.strip_prefix(HERMES_INSTALLER_PREFIX)?;
 -    let (root, rest) = rest.split_once("')\n")?;
 -    if root.is_empty() || root.contains(['\'', '\\', '\n', '\r']) {
--        return None;
--    }
++    // Local patch: `hermes dashboard` and `hermes gateway` are servers, not agent sessions.
++    if hermes_subcommand(args).is_some_and(|sub| matches!(sub, "dashboard" | "gateway")) {
+         return None;
+     }
 -    let rest = rest
 -        .strip_prefix(HERMES_INSTALLER_MIDDLE)?
 -        .strip_prefix(root)?;
 -    (rest == HERMES_INSTALLER_SUFFIX).then(|| agent_label(Agent::Hermes).to_string())
++
 +    // Local patch: every Hermes update or rollback regenerates the bootstrap, so
 +    // match its stable first line and its final entry point, not one captured revision.
 +    (code.starts_with(HERMES_BOOTSTRAP_FIRST_LINE) && code.ends_with(HERMES_BOOTSTRAP_ENTRY))
@@ -45,24 +49,36 @@
 -    del sys.argv[1]
 -    runpy.run_module(module, run_name='__main__', alter_sys=True)
 -    sys.exit(0)
++/// First positional argument, skipping the `-p`/`--profile NAME` selector.
++fn hermes_subcommand(args: &[String]) -> Option<&str> {
++    let mut args = args.iter();
++    while let Some(arg) = args.next() {
++        match arg.as_str() {
++            "-p" | "--profile" => {
++                args.next();
++            }
++            flag if flag.starts_with('-') => {}
++            sub => return Some(sub),
++        }
++    }
++    None
++}
++
 +const HERMES_BOOTSTRAP_FIRST_LINE: &str = "import os, re, sys\n";
 +const HERMES_BOOTSTRAP_ENTRY: &str = r"
  from hermes_cli.main import main
  sys.argv[0] = re.sub(r'(-script\.pyw|\.exe)?$', '', sys.argv[0])
  sys.exit(main())
  ";
-+
  
++
  fn cursor_agent_name_from_bundled_node_argv(argv: &[String]) -> Option<String> {
      let (runtime_parent, runtime_name) = path_parent_and_basename(argv.first()?)?;
-@@ -1468,7 +1440,19 @@
-         assert_eq!(
-             identify_agent_in_job(&job),
-             Some((Agent::Hermes, "hermes".to_string()))
-+        );
-+    }
-+
-+    #[test]
+     let (script_parent, script_name) = path_parent_and_basename(argv.get(1)?)?;
+@@ -1472,6 +1463,40 @@
+     }
+ 
+     #[test]
 +    fn hermes_installer_signature_allows_regenerated_bootstrap() {
 +        let job = hermes_installer_capture();
 +        let mut argv = job.processes.last().unwrap().argv.clone().unwrap();
@@ -70,12 +86,37 @@
 +            "import os, re, sys\n",
 +            "import os, re, sys\nimport contextlib, hashlib\ndef _hermes_closure_repair(): pass\n",
 +            1,
-         );
++        );
 +        assert_eq!(hermes_installer_agent_name(&argv), Some("hermes".into()));
-     }
- 
-     #[test]
-@@ -1502,9 +1486,6 @@
++    }
++
++    #[test]
++    fn hermes_installer_server_subcommands_are_not_agents() {
++        let job = hermes_installer_capture();
++        let mut base = job.processes.last().unwrap().argv.clone().unwrap();
++        base.truncate(4);
++        for extra in [
++            vec!["dashboard"],
++            vec!["dashboard", "--no-open"],
++            vec!["-p", "work", "dashboard"],
++            vec!["gateway", "run"],
++        ] {
++            let mut argv = base.clone();
++            argv.extend(extra.iter().map(|s| s.to_string()));
++            assert_eq!(hermes_installer_agent_name(&argv), None, "{extra:?}");
++        }
++        for extra in [vec!["--resume", "abc"], vec!["-p", "work"], vec!["chat"]] {
++            let mut argv = base.clone();
++            argv.extend(extra.iter().map(|s| s.to_string()));
++            assert_eq!(hermes_installer_agent_name(&argv), Some("hermes".into()), "{extra:?}");
++        }
++    }
++
++    #[test]
+     fn hermes_installer_signature_allows_another_install_root() {
+         let job = hermes_installer_capture();
+         let mut argv = job.processes.last().unwrap().argv.clone().unwrap();
+@@ -1502,9 +1527,6 @@
              "print('hermes_cli.main')".to_string(),
              format!("'''{original}'''"),
              original.lines().map(|line| format!("# {line}\n")).collect(),
