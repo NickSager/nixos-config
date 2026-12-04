@@ -33,8 +33,17 @@ on the previous working day (Friday for a Monday standup).
    for a body containing `<!-- mr-steward:review <group/repo!iid> -->`. Report
    the MR, author, title, and the card state:
    - `blocked` with a reason starting `Ready for Nick's review`: **ready for
-     Nick**. List these first. They stay on the list until he finishes the card.
-   - `scheduled`: findings posted, waiting on the author.
+     Nick**. List these first, quoting the verdict line after that prefix
+     (what was checked, what is left for Nick). They stay on the list until he
+     finishes the card.
+   - `scheduled`: findings posted **under Nick's account**, waiting on the
+     author. Quote the card's summary, whose first line is the verdict
+     (`Waiting on author: changes requested as Nick, <n> threads: ...`), and
+     give each thread's gist and link from the lines under it. Older cards say
+     only "Waiting on author"; for those, read Nick's threads from the MR's
+     `/discussions`. A summary starting `Waiting on author: decision needed:`
+     is waiting on Nick's answer too: list it in **Suggested Focus** with the
+     question, options and recommendation.
    - `ready` or `running`: the reviewer is working on it.
    - `blocked` for any other reason: needs Nick, quote the reason.
    - `done`: Nick already finished his review.

@@ -101,6 +101,9 @@ def jira_key(mr: MergeRequest) -> str | None:
 REVIEW_MARK = "<!-- mr-steward:review {ref} -->"
 REVIEW_URL = re.compile(r"merge request for Nick: (\S+)")
 READY_REASON = "Ready for Nick's review"  # the reviewer blocks a clean review card with this reason
+FINDINGS_REASON = "Waiting on author"  # the reviewer parks a card it posted findings on with this reason
+APPROVED_REASON = "Approved by Nick; watching for new pushes"  # an approved review card waits here until merge
+DECISION = "decision needed"  # a findings verdict that also asks Nick to decide something starts with this
 NOTIFIED = "mr-steward notified Nick"  # card comment that records the notification
 ROUND_MARK = "<!-- mr-steward:round {ref} n={n} -->"
 SYNC_MARK = "<!-- mr-steward:sync {ref} -->"
@@ -129,6 +132,18 @@ def _marks(card: Card) -> tuple[str, str, int] | None:
 
 def review_cards(cards: list[Card], ref: str | None = None) -> list[Card]:
     return [c for c in cards if (mk := _marks(c)) and mk[0] == "review" and (ref is None or mk[1] == ref)]
+
+
+def verdict_line(reason: str, prefix: str) -> str:
+    """The reason's first line after its fixed prefix, without the MR link the notification opens anyway."""
+    line = reason.splitlines()[0][len(prefix):] if reason else ""
+    line = re.sub(r"https?://\S+", "", line).strip(" :.-")
+    return line[:200]
+
+
+def card_title(card: Card) -> str:
+    """The MR title from a review card title like `Review group/repo!5: feat: x`."""
+    return card.title.split(": ", 1)[1] if ": " in card.title else card.title
 
 
 def key_mark(key: str) -> str:
@@ -452,16 +467,20 @@ class Steward:
                          lambda: self.board.unblock(route.board, card.id, "Author pushed or replied since the last review"))
 
     def close_finished_reviews(self) -> None:
-        awaiting = {mr.ref for mr in self.forge.mrs_awaiting_my_review()}
+        awaiting = {mr.ref: mr for mr in self.forge.mrs_awaiting_my_review()}
         for board in self.settings.boards():
             for card in review_cards(self.board.cards(board)):
                 marks = _marks(card)
-                if marks is None or not card.is_open or marks[1] in awaiting:
+                if marks is None or not card.is_open:
                     continue
                 ref = marks[1]
-                project, iid = ref.rsplit("!", 1)
-                mr = self.forge.get_mr(project, int(iid))
-                why = f"MR {mr.state}" if mr.state != "opened" else "review no longer requested"
+                if ref in awaiting:
+                    self._park_approved(board, card, awaiting[ref])
+                    continue
+                else:
+                    project, iid = ref.rsplit("!", 1)
+                    mr = self.forge.get_mr(project, int(iid))
+                    why = f"MR {mr.state}" if mr.state != "opened" else "review no longer requested"
                 if card.status == "triage":
                     self.actions.append(f"{card.id} ({ref}) is in Triage but its {why}; close it by hand")
                 elif card.status in ("blocked", "ready"):
@@ -477,31 +496,58 @@ class Steward:
                     done = self.board.complete(board, card.id, why)
                     self.actions.append(f"{'complete' if done else 'could not complete'} {card.id} ({ref}): {why}")
 
+    def _park_approved(self, board: str, card: Card, mr: MergeRequest) -> None:
+        """Park a review card Nick approved, so the author's next push brings it back for review.
+
+        Completing it would end the watch: a push resets the approval, and Nick often gets more pushes.
+        """
+        if card.status not in ("blocked", "ready") or self.settings.user not in self.forge.approved_by(mr):
+            return
+        self._do(f"park {card.id} ({mr.ref}): Nick approved",
+                 lambda: self.board.schedule(board, card.id, APPROVED_REASON))
+
     def announce_ready_reviews(self) -> None:
-        """Notify Nick once each time a reviewer blocks a review card as ready for him."""
+        """Notify Nick once per review verdict: a clean review ready for him, or findings posted as him.
+
+        The reviewer puts the verdict in the block or schedule reason, which is also the card's
+        latest summary, so the notification and the card say the same thing.
+        """
         if self.notifier is None:
             return
         for board in self.settings.boards():
             for card in review_cards(self.board.cards(board)):
-                if card.status != "blocked":
+                verdict = self._verdict(board, card)
+                if verdict is None:
                     continue
-                block = self.board.last_block(board, card.id)
-                if block is None or not block[1].startswith(READY_REASON):
-                    continue
+                at, title, detail = verdict
                 told = self.board.last_comment_at(board, card.id, NOTIFIED)
-                if told is not None and told >= block[0]:
+                if told is not None and told >= at:
                     continue
                 ref = _marks(card)[1]
                 url = (m.group(1) if (m := REVIEW_URL.search(card.body)) else "")
-                message = f"announce {card.id} ({ref}): ready for Nick's review"
+                message = f"announce {card.id} ({ref}): {title}"
                 if self.dry_run:
                     self.actions.append("would " + message)
                     continue
-                if not self.notifier.notify("MR ready for your review", ref.split("/")[-1], card.title, url):
+                if not self.notifier.notify(title, f"{ref.split('/')[-1]}: {card_title(card)}", detail, url):
                     self.actions.append(f"could not notify for {card.id} ({ref}); will retry next run")
                     continue
-                self.board.comment(board, card.id, f"{NOTIFIED}: ready for review")
+                self.board.comment(board, card.id, f"{NOTIFIED}: {title}")
                 self.actions.append(message)
+
+    def _verdict(self, board: str, card: Card) -> tuple[float, str, str] | None:
+        """(time, notification title, one-line detail) for a review card's latest verdict, if any."""
+        if card.status == "blocked":
+            block = self.board.last_block(board, card.id)
+            if block and block[1].startswith(READY_REASON):
+                return block[0], "Review ready for you", verdict_line(block[1], READY_REASON) or "No findings"
+        if card.status == "scheduled":
+            park = self.board.last_schedule(board, card.id)
+            if park and park[1].startswith(FINDINGS_REASON):
+                line = verdict_line(park[1], FINDINGS_REASON) or "Findings posted"
+                title = "Decision needed from you" if line.lower().startswith(DECISION) else "Changes requested as you"
+                return park[0], title, line
+        return None
 
     # Feedback on Nick's MRs
 

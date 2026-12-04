@@ -49,8 +49,10 @@ class Board(Protocol):
     def parked_at(self, board: str, card_id: str) -> float | None: ...
     def create(self, board: str, card: NewCard) -> str: ...
     def unblock(self, board: str, card_id: str, reason: str) -> None: ...
+    def schedule(self, board: str, card_id: str, reason: str) -> None: ...
     def complete(self, board: str, card_id: str, summary: str) -> bool: ...
     def last_block(self, board: str, card_id: str) -> tuple[float, str] | None: ...
+    def last_schedule(self, board: str, card_id: str) -> tuple[float, str] | None: ...
     def last_comment_at(self, board: str, card_id: str, prefix: str) -> float | None: ...
     def comment_bodies(self, board: str, card_id: str) -> list[str]: ...
     def comment(self, board: str, card_id: str, text: str) -> None: ...
@@ -91,10 +93,17 @@ class HermesBoard:
         return float(max(stamps)) if stamps else None
 
     def last_block(self, board: str, card_id: str) -> tuple[float, str] | None:
-        blocks = [e for e in self._show(board, card_id).get("events", []) if e.get("kind") == "blocked"]
-        if not blocks:
+        return self._last_event(board, card_id, "blocked")
+
+    def last_schedule(self, board: str, card_id: str) -> tuple[float, str] | None:
+        return self._last_event(board, card_id, "scheduled")
+
+    def _last_event(self, board: str, card_id: str, kind: str) -> tuple[float, str] | None:
+        """Time and reason of the card's latest event of this kind."""
+        events = [e for e in self._show(board, card_id).get("events", []) if e.get("kind") == kind]
+        if not events:
             return None
-        latest = max(blocks, key=lambda e: e["created_at"])
+        latest = max(events, key=lambda e: e["created_at"])
         return float(latest["created_at"]), (latest.get("payload") or {}).get("reason") or ""
 
     def last_comment_at(self, board: str, card_id: str, prefix: str) -> float | None:
@@ -109,6 +118,9 @@ class HermesBoard:
 
     def comment(self, board: str, card_id: str, text: str) -> None:
         self._run(board, "comment", card_id, text)
+
+    def schedule(self, board: str, card_id: str, reason: str) -> None:
+        self._run(board, "schedule", card_id, reason)
 
     def refresh(self) -> None:
         self._cache.clear()

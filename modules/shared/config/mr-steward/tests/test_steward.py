@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mr_steward.board import Card, NewCard  # noqa: E402
 from mr_steward.forge import GitLab, _concat_json  # noqa: E402
 from mr_steward.publish import parse_plan, publish  # noqa: E402
-from mr_steward.steward import Settings, Steward, jira_key  # noqa: E402
+from mr_steward.steward import APPROVED_REASON, Settings, Steward, jira_key  # noqa: E402
 
 ME = "nick"
 REPO = "group/repo"
@@ -126,6 +126,7 @@ class FakeBoard:
     boards: dict = field(default_factory=dict)
     parked: dict = field(default_factory=dict)
     blocks: dict = field(default_factory=dict)  # card id -> (time, reason)
+    schedules: dict = field(default_factory=dict)  # card id -> (time, reason)
     comments: dict = field(default_factory=dict)  # card id -> [(time, body)]
     created: list = field(default_factory=list)
     _n: int = 0
@@ -164,12 +165,19 @@ class FakeBoard:
     def unblock(self, board, card_id, reason):
         self._set(board, card_id, "ready")
 
+    def schedule(self, board, card_id, reason):
+        self._set(board, card_id, "scheduled")
+        self.schedules[card_id] = (self.now, reason)
+
     def complete(self, board, card_id, summary):
         self._set(board, card_id, "done")
         return True
 
     def last_block(self, board, card_id):
         return self.blocks.get(card_id)
+
+    def last_schedule(self, board, card_id):
+        return self.schedules.get(card_id)
 
     def last_comment_at(self, board, card_id, prefix):
         stamps = [t for t, body in self.comments.get(card_id, []) if body.startswith(prefix)]
@@ -348,6 +356,23 @@ class ReviewCards(unittest.TestCase):
         board.add("takeoff", "Review", f"<!-- mr-steward:review {REPO}!5 -->", "archived")
         self.assertEqual(run(gl, board), [])
 
+    def test_nick_approving_parks_the_card_until_the_next_push(self):
+        gl = FakeGitLab(reviews=[mr_json(5, "bob")], approved={5: [ME]})
+        board = FakeBoard()
+        cid = board.add("takeoff", "Review", f"<!-- mr-steward:review {REPO}!5 -->", "blocked")
+        run(gl, board)
+        self.assertEqual(board.status("takeoff", cid), "scheduled")
+        self.assertEqual(board.schedules[cid][1], APPROVED_REASON)
+        run(gl, board)  # parking again would reset the push window
+        self.assertEqual(board.schedules[cid][0], board.now)
+
+    def test_someone_else_approving_leaves_the_card(self):
+        gl = FakeGitLab(reviews=[mr_json(5, "bob")], approved={5: ["james"]})
+        board = FakeBoard()
+        cid = board.add("takeoff", "Review", f"<!-- mr-steward:review {REPO}!5 -->", "blocked")
+        run(gl, board)
+        self.assertEqual(board.status("takeoff", cid), "blocked")
+
     def test_triage_card_for_closed_mr_is_reported_not_moved(self):
         gl = FakeGitLab(mrs={5: mr_json(5, "bob", state="closed")})
         board = FakeBoard()
@@ -382,7 +407,8 @@ class FakeNotifier:
         return self.works
 
 
-READY = "Ready for Nick's review: https://gitlab.com/group/repo/-/merge_requests/5"
+READY = "Ready for Nick's review: no findings; build and tests pass. https://gitlab.com/group/repo/-/merge_requests/5\nChecked: everything"
+FINDINGS = "Waiting on author: changes requested as Nick, 2 threads: README out of date; role dropped on save"
 REVIEW_BODY = (f"<!-- mr-steward:review {REPO}!5 -->\n"
                f"Review of someone else's merge request for Nick: https://gitlab.com/{REPO}/-/merge_requests/5\n")
 
@@ -405,9 +431,36 @@ class ReadyNotifications(unittest.TestCase):
         self._run(board, notifier)
         [(title, subtitle, message, url)] = notifier.sent
         self.assertEqual(url, f"https://gitlab.com/{REPO}/-/merge_requests/5")
-        self.assertEqual(subtitle, "repo!5")
-        self.assertIn("TAK-57", message)
+        self.assertEqual(title, "Review ready for you")
+        self.assertEqual(subtitle, "repo!5: feat: TAK-57 api")
+        self.assertEqual(message, "no findings; build and tests pass")
         self.assertEqual(board.status("takeoff", cid), "blocked")
+
+    def test_findings_posted_as_nick_notify_with_the_verdict(self):
+        board, cid = self._board("scheduled", "unused")
+        board.schedules[cid] = (PARKED, FINDINGS)
+        notifier = FakeNotifier()
+        self._run(board, notifier)
+        self._run(board, notifier)
+        [(title, _, message, _)] = notifier.sent
+        self.assertEqual(title, "Changes requested as you")
+        self.assertEqual(message, "changes requested as Nick, 2 threads: README out of date; role dropped on save")
+
+    def test_findings_with_a_decision_say_decision_needed(self):
+        board, cid = self._board("scheduled", "unused")
+        board.schedules[cid] = (PARKED, "Waiting on author: decision needed: flag the role in prod?; changes requested as Nick, 1 thread: docs")
+        notifier = FakeNotifier()
+        self._run(board, notifier)
+        [(title, _, message, _)] = notifier.sent
+        self.assertEqual(title, "Decision needed from you")
+        self.assertTrue(message.startswith("decision needed: flag the role in prod?"))
+
+    def test_bare_waiting_on_author_still_notifies(self):
+        board, cid = self._board("scheduled", "unused")
+        board.schedules[cid] = (PARKED, "Waiting on author")
+        notifier = FakeNotifier()
+        self._run(board, notifier)
+        self.assertEqual(notifier.sent[0][2], "Findings posted")
 
     def test_ready_again_after_a_new_block_notifies_again(self):
         board, cid = self._board()
